@@ -1,6 +1,6 @@
-# 今天是什么日子（mai-calendar）
+# 麦记（麦麦日历与待办提醒）
 
-为麦麦提供日历、节假日与待办事项支持
+为麦麦提供中国法定节假日调休自动同步、农历与二十四节气、生日倒计时及自然语言待办提醒：区分本人日程、双方约定、帮人提醒与日常关心，支持 QQ 群聊/私聊白名单、聊天工具调用与 WebUI 管理。
 
 ![Version](https://img.shields.io/badge/version-0.2.0-brightgreen)
 ![MaiBot](https://img.shields.io/badge/MaiBot-1.4.8%2B-2f81f7)
@@ -36,7 +36,7 @@
    cd /path/to/MaiBot/plugins
    git clone https://github.com/ZeyrMe/mai-calendar.git
    ```
-2. 重启后打开 **今天是什么日子** 配置页，确认 **本地时区**（默认为 `Asia/Shanghai`），在 **重要日子与生日** 中添加生日或倒计时（农历生日将历法选为 `lunar`）。
+2. 重启后打开 **麦记** 配置页，确认 **本地时区**（默认为 `Asia/Shanghai`），在 **重要日子与生日** 中添加生日或倒计时（农历生日将历法选为 `lunar`）。
 3. 可在控制台面板查看当前公农历状态与调休缓存年份，也可点击 **同步年度调休表** 立即更新。
 
 ## 使用前注意
@@ -109,9 +109,9 @@ python3.13 -m venv .venv
 
 同系列插件：
 
-- [麦设（mai-profile）](https://github.com/ZeyrMe/mai-profile) — 一个更加灵活的麦麦人设扩展
-- [群关系（mai-circle）](https://github.com/ZeyrMe/mai-circle) — 可以自定义的人物标识和好感度系统
-- [今天是什么日子（mai-calendar）](https://github.com/ZeyrMe/mai-calendar) — 为麦麦提供日历、节假日与待办事项支持
-- [更好的搜索（better-search）](https://github.com/ZeyrMe/better-search) — 更自然的搜索，以及更丰富的搜索配置与网页抓取
-- [麦麦见闻（mai-insights）](https://github.com/ZeyrMe/mai-insights) — 订阅资讯与群聊话题，支持主动分享与聊天总结
-- [麦的一天（mai-day）](https://github.com/ZeyrMe/mai-day) — 为麦麦提供日常作息、日程安排与夜间安静控制
+- [麦设（麦麦人设扩展）](https://github.com/ZeyrMe/mai-profile) — 分栏/正文双模式人设与追问松口控制
+- [群关系（麦麦人物标识与好感度）](https://github.com/ZeyrMe/mai-circle) — 人物标签、动态好感度与公共集合
+- [麦记（麦麦日历与待办提醒）](https://github.com/ZeyrMe/mai-calendar) — 节假日调休自动同步、农历节气与待办提醒
+- [更好的麦麦联网搜索](https://github.com/ZeyrMe/better-search) — 免配置开箱可用的多源联网搜索与正文抓取
+- [麦麦见闻（资讯订阅与群聊总结）](https://github.com/ZeyrMe/mai-insights) — RSS 与观察群订阅、空闲分享与客观总结
+- [麦的一天（麦麦生活日程）](https://github.com/ZeyrMe/mai-day) — 日常作息模板、夜间安静与睡醒消息回顾

@@ -1,4 +1,4 @@
-# 更新日志 · 今天是什么日子（`zeyr.mai-calendar`）
+# 更新日志 · 麦记（`zeyr.mai-calendar`）
 
 本日志遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 

@@ -2,8 +2,8 @@
   "manifest_version": 2,
   "id": "zeyr.mai-calendar",
   "version": "0.2.0",
-  "name": "今天是什么日子 · 麦麦日历与待办",
-  "description": "为麦麦提供日历、节假日与待办事项支持",
+  "name": "麦记（麦麦日历与待办提醒）",
+  "description": "为麦麦提供中国法定节假日调休自动同步、农历与二十四节气、生日倒计时及自然语言待办提醒：区分本人日程、双方约定、帮人提醒与日常关心，支持 QQ 群聊/私聊白名单、聊天工具调用与 WebUI 管理。",
   "author": {
     "name": "zeyr",
     "url": "https://github.com/ZeyrMe"
