@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import uuid
+from calendar import monthrange
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -1045,6 +1046,201 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             )
             if availability and availability.get("availability") == "conflict_locked":
                 raise ValueError("与刚性日程冲突，请先商量其他时段")
+
+    @API("panel_snapshot", public=True, version="1")
+    async def api_panel_snapshot(self, month: str = "", limit: int = 80, **kwargs):
+        if not self.store:
+            return result({"ready": False, "enabled": bool(self.config.enabled)})
+        today = self.now().date()
+        target_year, target_month = today.year, today.month
+        if month and month.strip():
+            try:
+                parts = month.strip().split("-")
+                if len(parts) != 2 or len(parts[0]) != 4 or len(parts[1]) != 2:
+                    raise ValueError
+                target_year, target_month = int(parts[0]), int(parts[1])
+                date(target_year, target_month, 1)
+            except ValueError:
+                return result(error="month 应为 YYYY-MM")
+        try:
+            capped = max(1, min(int(limit), 200))
+        except (TypeError, ValueError):
+            capped = 80
+        _, total_days = monthrange(target_year, target_month)
+        days_out = []
+        for day_num in builtins.range(1, total_days + 1):
+            day = date(target_year, target_month, day_num)
+            civil = civil_context(day, self.config)
+            synced = self.holidays.lookup(day) if self.holidays and self.config.holiday_sync.enabled else None
+            events = self.event_rows(day, 0)
+            names = civil["names"] + ([synced["title"]] if synced and synced["title"] else [])
+            for title in names:
+                if not any(row["title"] == title and row["days"] == 0 for row in events):
+                    events.append(
+                        {
+                            "date": day.isoformat(),
+                            "title": title,
+                            "kind": "workday"
+                            if synced and title == synced["title"] and synced["is_workday"]
+                            else "holiday",
+                            "days": 0,
+                            "reminder_days": 0,
+                            "note": "",
+                        }
+                    )
+            has_override = any(row.date == day.isoformat() for row in self.config.workday_overrides)
+            has_synced = bool(
+                self.config.holiday_sync.enabled and self.holidays and self.holidays.has_year(day.year)
+            )
+            days_out.append(
+                {
+                    "date": day.isoformat(),
+                    "day": day_num,
+                    "weekday": day.isoweekday(),
+                    "lunar": civil["lunar"],
+                    "solar_term": civil["solar_term"],
+                    "is_workday": self.is_workday(day),
+                    "is_weekend": day.weekday() >= 5,
+                    "workday_source": "official_or_override" if (has_override or has_synced) else "calendar",
+                    "events": [
+                        {
+                            "title": row["title"],
+                            "kind": row["kind"],
+                            "note": row.get("note", ""),
+                        }
+                        for row in events
+                    ],
+                }
+            )
+        today_context = self.day_context(today, "")
+        upcoming = [
+            row for row in self.event_rows(today, max(30, self.config.reminder_days)) if row["days"] > 0
+        ]
+        upcoming.sort(key=lambda row: row["days"])
+        todos = self.todo_rows()
+        todos.sort(
+            key=lambda row: (row["status"] != "open", row.get("start") or "9999"),
+        )
+        holiday_years = sorted(self.holidays.years) if self.holidays else []
+        return result(
+            {
+                "ready": True,
+                "enabled": bool(self.config.enabled),
+                "month": f"{target_year:04d}-{target_month:02d}",
+                "today": today.isoformat(),
+                "today_context": today_context,
+                "days": days_out,
+                "upcoming_events": upcoming[:20],
+                "holiday_years": holiday_years,
+                "holiday_sync_enabled": bool(self.config.holiday_sync.enabled),
+                "care_note_enabled": bool(self.config.care_note_enabled),
+                "todos": todos[:capped],
+            }
+        )
+
+    @API("panel_action", public=True, version="1")
+    async def api_panel_action(self, action: str, payload: dict | None = None, **kwargs):
+        if not self.store:
+            return result(error="日历存储尚未就绪")
+        data = dict(payload or {})
+        try:
+            if action == "add_todo":
+                owner_type = str(data.get("owner_type") or "self")
+                if owner_type not in ("self", "mutual", "other", "care_note"):
+                    raise ValueError("owner_type 应为 self / mutual / other / care_note")
+                text = str(data.get("text") or "").strip()[:300]
+                start_raw = str(data.get("start") or "").strip()
+                end_raw = str(data.get("end") or "").strip()
+                now = self.now()
+                start = structured_time(start_raw, now) if start_raw else ""
+                end = structured_time(end_raw, now) if end_raw else ""
+                flexibility = str(data.get("flexibility") or "soft")
+                if flexibility not in ("locked", "soft", "open"):
+                    raise ValueError("flexibility 应为 locked / soft / open")
+                agreement = "confirmed"
+                if owner_type in ("self", "mutual") and start:
+                    effective_end = (
+                        end
+                        or (parse(start) + timedelta(minutes=self.config.default_todo_minutes)).isoformat()
+                    )
+                    availability = await optional_api(
+                        self.ctx, "zeyr.mai-day.check_availability", start=start, end=effective_end
+                    )
+                    if availability and availability.get("availability") == "conflict_locked":
+                        raise ValueError("与刚性日程冲突，请调整时段")
+                row = self.manage(
+                    "add",
+                    owner_type=owner_type,
+                    text=text,
+                    start=start,
+                    end=end,
+                    flexibility=flexibility,
+                    remind_days=int(data.get("remind_days") or 0),
+                    target_user_id=str(data.get("target_user_id") or "").strip(),
+                    agreement=agreement,
+                )
+                self.refresh_status()
+                return result({"todo": row})
+            if action in ("complete_todo", "cancel_todo", "confirm_todo"):
+                todo_id = str(data.get("todo_id") or "").strip()
+                op = action.split("_", 1)[0]
+                if op == "confirm":
+                    existing = next((r for r in self.todo_rows() if r["id"] == todo_id), None)
+                    if existing:
+                        await self.confirm_availability(existing)
+                row = self.manage(op, todo_id=todo_id)
+                self.refresh_status()
+                return result({"todo": row})
+            if action == "cleanup_todos":
+                now = self.now()
+                before = len(self.store.data["todos"])
+                self.store.data["todos"] = [
+                    row
+                    for row in self.store.data["todos"]
+                    if row["status"] == "open" and not (row.get("end") and parse(row["end"]) < now)
+                ]
+                removed = before - len(self.store.data["todos"])
+                self.store.save()
+                self.refresh_status()
+                return result({"removed": removed})
+            if action == "sync_holidays":
+                if not self.holidays:
+                    raise ValueError("节假日存储尚未就绪")
+                await self.sync_holidays_if_needed(force=True)
+                self.refresh_status()
+                return result({"holiday_years": sorted(self.holidays.years)})
+            if action == "check_conflict":
+                start_raw = str(data.get("start") or "").strip()
+                end_raw = str(data.get("end") or "").strip()
+                if not start_raw:
+                    raise ValueError("需要 start 时间")
+                now = self.now()
+                start = structured_time(start_raw, now)
+                end = (
+                    structured_time(end_raw, now)
+                    if end_raw
+                    else (parse(start) + timedelta(minutes=self.config.default_todo_minutes)).isoformat()
+                )
+                local_conflict = ""
+                try:
+                    self.check_conflicts(start, end)
+                except ValueError as exc:
+                    local_conflict = str(exc)
+                day_info = await optional_api(
+                    self.ctx, "zeyr.mai-day.check_availability", start=start, end=end
+                )
+                return result(
+                    {
+                        "ok": not local_conflict
+                        and (not day_info or day_info.get("availability") != "conflict_locked"),
+                        "local_conflict": local_conflict,
+                        "day_availability": day_info.get("availability") if day_info else "unknown",
+                        "day_conflicts": [c.get("title", "") for c in (day_info or {}).get("conflicts", [])],
+                    }
+                )
+            return result(error=f"未知操作: {action}")
+        except (TypeError, ValueError) as exc:
+            return result(error=str(exc))
 
 
 def initial_state():
