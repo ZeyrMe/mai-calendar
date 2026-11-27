@@ -134,12 +134,14 @@ async def test_passive_reminder_matches_host_reply_target_and_stream(plugin):
     )
     plugin.config.enabled = True
     plugin.now = lambda: datetime.fromisoformat("2026-11-27T09:03:00+08:00")
+    judge = AsyncMock(return_value={"success": True, "response": "[]"})
+    plugin._set_context(SimpleNamespace(llm=SimpleNamespace(generate=judge)))
     key = f"{row['id']}:{row['revision']}"
     plugin.reminder_references["s"] = (plugin.now() + timedelta(minutes=5), "in-1", {key})
     sent = {
         "session_id": "s",
         "platform": "qq",
-        "processed_plain_text": "提醒：交报告",
+        "processed_plain_text": "诶对了，别忘记把报告提交哦。",
         "message_id": "out-1",
     }
 
@@ -147,8 +149,29 @@ async def test_passive_reminder_matches_host_reply_target_and_stream(plugin):
     assert key not in plugin.store.data["reminded"]
     await plugin.after_send(message={**sent, "session_id": "other"}, sent=True, reply_message_id="in-1")
     assert key not in plugin.store.data["reminded"]
+    judge.assert_not_awaited()
+    await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
+    assert key not in plugin.store.data["reminded"]
+    judge.return_value = {"success": True, "response": "[0]"}
     await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
     assert plugin.store.data["reminded"][key]["status"] == "reminded_on_time"
+
+
+async def test_conversation_can_confirm_its_own_agreement_and_admin_mode_lists_command(plugin):
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T09:03:00+08:00")
+    plugin._set_context(SimpleNamespace(api=SimpleNamespace(get=AsyncMock(return_value=None))))
+    chat = {"stream_id": "s", "group_id": "g", "user_id": "u", "platform": "qq"}
+    first = await plugin.manage_todo("add", "mutual", "打游戏", in_days=1, at_time="20:00", **chat)
+    key = first["data"]["id"]
+    assert first["data"]["agreement"] == "proposed"
+    assert not (await plugin.manage_todo("confirm", todo_id=key, **{**chat, "user_id": "v"}))["success"]
+    assert not (await plugin.manage_todo("confirm", todo_id=key, **{**chat, "stream_id": "x"}))["success"]
+    assert (await plugin.manage_todo("confirm", todo_id=key, **chat))["data"]["agreement"] == "confirmed"
+    plugin.config.require_admin_confirm = True
+    second = await plugin.manage_todo("add", "mutual", "看电影", in_days=1, at_time="22:00", **chat)
+    key = second["data"]["id"]
+    assert second["data"]["confirmation_command"] == f"/待办 确认 {key}"
+    assert not (await plugin.manage_todo("confirm", todo_id=key, **chat))["success"]
 
 
 @pytest.mark.asyncio
@@ -295,10 +318,17 @@ async def test_reminder_uses_sdk_send_result_and_only_retries_failures(plugin, r
     row = plugin.manage(
         "add", text="到期", start="2026-11-27T10:00:00+08:00", end="2026-11-27T11:00:00+08:00", stream_id="s"
     )
-    plugin._set_context(SimpleNamespace(send=SimpleNamespace(text=AsyncMock(return_value=response))))
+    reply = AsyncMock(return_value={"success": True, "text": "嘿，手上的事该办啦！"})
+    plugin._set_context(
+        SimpleNamespace(
+            send=SimpleNamespace(text=AsyncMock(return_value=response)),
+            maisaka=SimpleNamespace(reply=SimpleNamespace(generate=reply)),
+        )
+    )
     await plugin.remind_due()
     await plugin.remind_due()
     assert plugin.ctx.send.text.await_count == (1 if response is True or response["sent"] else 2)
+    assert plugin.ctx.send.text.await_args.args[0] == "嘿，手上的事该办啦！"
     assert (f"{row['id']}:1" in plugin.store.data["reminded"]) == (response is True or response["sent"])
 
 

@@ -3,41 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import os
 import tempfile
 import time
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
-from .network import read_endpoint, verification_page
+from .network import origin, public_host, read_endpoint, verification_page
 
 MAX_HOLIDAY_BYTES = 512 * 1024
 
 
 def validate_public_url(url: str) -> str:
-    parsed = urlsplit(url.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("节假日数据源必须是有效的 http/https 地址")
-    host = parsed.hostname.rstrip(".").lower()
-    if (
-        "%" in host
-        or host == "localhost"
-        or host.endswith((".localhost", ".local", ".internal", ".home", ".lan"))
-    ):
-        raise ValueError("节假日数据源禁止使用内网或本地地址")
-    try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        if "." not in host:
-            raise ValueError("节假日数据源禁止使用本地名称") from None
-        return url
-    if not addr.is_global or addr.is_multicast:
-        raise ValueError("节假日数据源禁止使用非公网地址")
+    public_host(origin(url)[1])
     return url
 
 
@@ -158,8 +139,14 @@ class HolidayStore:
             parts.append(f"{year}({'已同步' if self.has_year(year) else '未同步'})")
         return "、".join(parts)
 
-    async def _fetch_bytes(self, client: httpx.AsyncClient, url: str, timeout: float) -> bytes:
-        _, body, _ = await read_endpoint(client, url, budget=timeout, max_bytes=MAX_HOLIDAY_BYTES)
+    async def _fetch_bytes(self, client: httpx.AsyncClient, url: str, timeout: float, network) -> bytes:
+        _, body, _ = await read_endpoint(
+            client,
+            validate_public_url(url),
+            budget=timeout,
+            max_bytes=MAX_HOLIDAY_BYTES,
+            public_redirects=network,
+        )
         if verification_page(body):
             raise ValueError("节假日源返回验证页")
         return body
@@ -173,6 +160,7 @@ class HolidayStore:
         now: datetime | None = None,
         client_factory=None,
         total_timeout=20,
+        network=None,
     ) -> bool:
         synced_at = (now or datetime.now().astimezone()).isoformat()
         async with self.lock:
@@ -186,7 +174,7 @@ class HolidayStore:
                         continue
                     try:
                         url = template.replace("{year}", str(year))
-                        raw = await self._fetch_bytes(client, url, min(remaining, timeout_seconds))
+                        raw = await self._fetch_bytes(client, url, min(remaining, timeout_seconds), network)
                         parsed = parse_holiday_payload(year, raw, synced_at)
                         await asyncio.to_thread(self._save_year, year, parsed)
                     except (httpx.HTTPError, TimeoutError, ValueError, OSError):

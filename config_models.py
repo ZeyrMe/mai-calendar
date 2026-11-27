@@ -435,6 +435,16 @@ class Config(PluginConfigBase):
             "hint": "MaiBot 1.4.4+ 已自带原生定时唤醒；如果你更习惯全交由宿主自带闹钟提醒，可关闭此项，仅保留本插件的历法与日程联动。",
         },
     )
+    require_admin_confirm: bool = Field(
+        default=False,
+        description="双方聊妥后，是否仍由管理员通过命令确认约定。",
+        json_schema_extra={"label": "约定需管理员确认"},
+    )
+    reminder_persona_instruction: str = Field(
+        default="用自己的口吻简短提醒这件待办，保留事项、对象及迟到信息。只写要发出的提醒。",
+        description="主动提醒使用宿主人设时的表达要求。",
+        json_schema_extra={"label": "主动提醒口吻", "input_type": "textarea"},
+    )
     natural_command_model: str = Field(
         default="",
         description="解析管理员口语时间的模型任务。留空时使用标准时间命令。",

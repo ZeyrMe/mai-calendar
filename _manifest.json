@@ -44,6 +44,7 @@
     "api.get",
     "api.call",
     "llm.generate",
+    "maisaka.reply.generate",
     "send.text"
   ],
   "i18n": {
