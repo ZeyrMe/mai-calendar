@@ -429,21 +429,28 @@ class Config(PluginConfigBase):
     )
     native_reminder_enabled: bool = Field(
         default=False,
-        description="是否由本插件到点发消息提醒待办。",
+        description="是否由本插件在到点时主动另发提醒消息。",
         json_schema_extra={
-            "label": "插件到点发提醒",
-            "hint": "MaiBot 1.4.4+ 已自带原生定时唤醒；如果你更习惯全交由宿主自带闹钟提醒，可关闭此项，仅保留本插件的历法与日程联动。",
+            "label": "插件主动发提醒",
+            "hint": "默认关闭：到点或稍晚时只会在聊天上下文里给模型一句参考，让它顺口提起；希望由插件主动另发消息提醒时再开启。",
         },
     )
     require_admin_confirm: bool = Field(
         default=False,
-        description="双方聊妥后，是否仍由管理员通过命令确认约定。",
-        json_schema_extra={"label": "约定需管理员确认"},
+        description="聊天中双方谈妥约定后，是否仍须管理员另发命令确认。",
+        json_schema_extra={
+            "label": "约定需管理员确认",
+            "hint": "默认关闭：双方在对话里说定后，模型可在原会话直接确认；开启后必须由管理员手动发确认命令才占用日程。",
+        },
     )
     reminder_persona_instruction: str = Field(
-        default="用自己的口吻简短提醒这件待办，保留事项、对象及迟到信息。只写要发出的提醒。",
-        description="主动提醒使用宿主人设时的表达要求。",
-        json_schema_extra={"label": "主动提醒口吻", "input_type": "textarea"},
+        default="用当前聊天的说话口吻简短提一句这件待办，保留事项、对象和迟到时间，只输出要发出的那句话。",
+        description="开启主动发提醒时，交给模型按人设组织语句的提示要求。",
+        json_schema_extra={
+            "label": "主动提醒口吻",
+            "input_type": "textarea",
+            "hint": "仅在开启「插件主动发提醒」时生效；平时聊天顺口提醒会直接沿用当前会话人设。",
+        },
     )
     natural_command_model: str = Field(
         default="",
@@ -451,48 +458,61 @@ class Config(PluginConfigBase):
         json_schema_extra={"label": "口语时间模型", "hidden": True},
     )
     due_reference_template: str = Field(
-        default="现在可以顺口提醒一下「{text}」。",
-        description="在当前会话给模型的提醒参考。可使用 {text}。",
+        default="现在差不多到点，可以顺口提醒一下「{text}」。",
+        description="到点时注入给模型的提醒参考句式（支持 {text}）。",
         json_schema_extra={
             "label": "准点参考句式",
             "input_type": "textarea",
-            "hint": "这里写的是给模型的参考，不代表已送达。",
+            "hint": "写在这里的句式会直接交给模型作提醒参考，可按喜欢的说话风格改写；支持 {text}。",
         },
     )
     late_reference_template: str = Field(
-        default="「{text}」晚了 {minutes} 分钟才想起来，聊到时可以补提一句。",
-        description="迟到时给模型的参考。可使用 {text} 和 {minutes}。",
+        default="刚才忙忘了，比原定时间晚了 {minutes} 分钟才想起「{text}」，聊到时顺嘴找补一句。",
+        description="迟到补提窗口内注入给模型的参考句式（支持 {text} 与 {minutes}）。",
         json_schema_extra={
             "label": "迟到参考句式",
             "input_type": "textarea",
-            "hint": "能让模型说明迟到了多久。",
+            "hint": "写在这里的句式会直接作为找补参考交给模型，可自由修改口吻；支持 {text} 与 {minutes}。",
         },
     )
     reminder_history_days: int = Field(
         default=30,
         ge=7,
         le=365,
-        description="已发送与错过的提醒账本保留期限。",
-        json_schema_extra={"label": "提醒账本保留天数", "hint": "所有会话共用同一保留期限。"},
+        description="保留准点提醒、迟到补提与遗忘记录的天数。",
+        json_schema_extra={
+            "label": "提醒记录天数",
+            "hint": "单位：天（默认 30 天）。后续被翻旧账问起时可据此查实到底提过没有。",
+        },
     )
     reminder_due_minutes: int = Field(
         default=15,
         ge=1,
         le=60,
-        description="开始后多少分钟内仍计为准点。",
-        json_schema_extra={"label": "准点窗口（分钟）"},
+        description="预定时间过后多少分钟内仍算作准点提醒。",
+        json_schema_extra={
+            "label": "准点窗口",
+            "hint": "单位：分钟（默认 15）。在这个时间内提起记为准点，超出后记为迟到。",
+        },
     )
     reminder_late_minutes: int = Field(
         default=360,
         ge=60,
         le=1440,
-        description="开始后允许补提的最长时间。",
-        json_schema_extra={"label": "补提窗口（分钟）"},
+        description="预定时间过后最多允许补提多少分钟，超时后转入已遗忘记录。",
+        json_schema_extra={
+            "label": "补提窗口",
+            "hint": "单位：分钟（默认 360 = 6 小时）。超过此时长未提就不再主动刷出来，但会保留在账本里供查询。",
+        },
     )
     late_send_template: str = Field(
-        default="上次忘了提醒：{text}，现在晚了 {minutes} 分钟。",
-        description="开启主动提醒后使用的补提文案。支持 {text}、{minutes}。",
-        json_schema_extra={"label": "主动补提文案", "input_type": "textarea"},
+        default="诶对了，刚才差点忘了提醒「{text}」，晚了大概 {minutes} 分钟。",
+        description="开启主动提醒且人设生成失败时使用的迟到补提兜底句式（支持 {text}、{minutes}）。",
+        json_schema_extra={
+            "label": "主动补提兜底",
+            "input_type": "textarea",
+            "hint": "仅在开启「插件主动发提醒」且人设生成不可用时才会用到；支持 {text} 与 {minutes}。",
+        },
     )
     default_todo_minutes: int = Field(
         default=60,

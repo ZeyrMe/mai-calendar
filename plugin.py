@@ -1012,7 +1012,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             )
         except (KeyError, ValueError) as exc:
             return False, str(exc), 1
-        text = f"我理解的是 {row['start']}，事项「{row['text']}」。确认请发 /待办 确认 {row['id']}"
+        text = f"记下来了：时间在 {parse(row['start']).strftime('%Y-%m-%d %H:%M')}，事项「{row['text']}」。确认请发 /待办 确认 {row['id']}"
         await service_send(self.ctx, text, chat.stream_id)
         return True, text, 2
 
