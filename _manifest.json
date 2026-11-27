@@ -52,5 +52,13 @@
     ]
   },
   "changelog": "CHANGELOG.md",
-  "plugin_type": "tool"
+  "plugin_type": "tool",
+  "display": {
+    "icon": {
+      "type": "local",
+      "value": "assets/icon.png",
+      "fallback": "calendar-days",
+      "background": "#FCF8EE"
+    }
+  }
 }
