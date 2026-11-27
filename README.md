@@ -9,6 +9,13 @@
 ![Standalone](https://img.shields.io/badge/独立运行-支持-blue)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
+| 项目 | 说明 |
+|---|---|
+| 当前版本 | `0.2.0` |
+| 兼容范围 | MaiBot `1.4.8+` / SDK `2.23.0` |
+| 额外依赖 | `chinese-calendar`、`lunar-python`、`httpx` |
+| 问题反馈 | [GitHub Issues](https://github.com/ZeyrMe/mai-calendar/issues) |
+
 ## 功能介绍
 
 - **年度调休自动缓存**：自动拉取并本地缓存年度法定节假日与补班 JSON，不依赖每年升级 Python 包，断网时自动退回本地节假日库。
@@ -24,9 +31,19 @@
 
 ## 如何使用
 
-1. 将 `mai-calendar/` 放入宿主 `plugins/` 目录并重启，打开 **今天是什么日子** 配置页。
-2. 确认 **本地时区**（默认为 `Asia/Shanghai`），在 **重要日子与生日** 中添加生日或倒计时（农历生日将历法选为 `lunar`）。
+1. **安装插件**（通过插件市场安装时会自动安装依赖；手动克隆需确认宿主的 Python 环境已安装 `chinese-calendar`、`lunar-python` 和 `httpx`）：
+   ```bash
+   cd /path/to/MaiBot/plugins
+   git clone https://github.com/ZeyrMe/mai-calendar.git
+   ```
+2. 重启后打开 **今天是什么日子** 配置页，确认 **本地时区**（默认为 `Asia/Shanghai`），在 **重要日子与生日** 中添加生日或倒计时（农历生日将历法选为 `lunar`）。
 3. 可在控制台面板查看当前公农历状态与调休缓存年份，也可点击 **同步年度调休表** 立即更新。
+
+## 使用前注意
+
+- **与宿主原生提醒配合**：MaiBot 1.4.4+ 自带原生定时唤醒能力；如果希望统一由宿主原生闹钟提醒，可在高级设置里关闭 `native_reminder_enabled`，仅保留日历、调休判断与 `mai-day` 日程联动。
+- **指令权限边界**：聊天中的 `/待办 + other ...` 任何人可用；只有 `/待办 + self` 或 `mutual` 需要管理员权限（可在本插件或 `mai-circle` 的 `admins` 中配置，留空则聊天 `/待办` 无法新增 `self`/`mutual`）。
+- **断网与调休源**：日常运行只读本地磁盘缓存的年度 JSON，完全断网也能自动退回到内置节假日库或星期推算。
 
 <details>
 <summary>config.toml 配置示例</summary>
@@ -82,3 +99,12 @@ python3.13 -m venv .venv
 ```
 
 </details>
+
+## 同系列插件
+
+- [麦设（mai-profile）](https://github.com/ZeyrMe/mai-profile) — 一个更加灵活的麦麦人设扩展
+- [群关系（mai-circle）](https://github.com/ZeyrMe/mai-circle) — 可以自定义的人物标识和好感度系统
+- [今天是什么日子（mai-calendar）](https://github.com/ZeyrMe/mai-calendar) — 为麦麦提供日历、节假日与待办事项支持
+- [更好的搜索（better-search）](https://github.com/ZeyrMe/better-search) — 更自然的搜索，以及更丰富的搜索配置与网页抓取
+- [麦麦见闻（mai-insights）](https://github.com/ZeyrMe/mai-insights) — 订阅资讯与群聊话题，支持主动分享与聊天总结
+- [麦的一天（mai-day）](https://github.com/ZeyrMe/mai-day) — 为麦麦提供日常作息、日程安排与夜间安静控制

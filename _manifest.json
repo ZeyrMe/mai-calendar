@@ -2,15 +2,18 @@
   "manifest_version": 2,
   "id": "zeyr.mai-calendar",
   "version": "0.2.0",
-  "name": "今天是什么日子",
+  "name": "今天是什么日子 · 麦麦日历与待办",
   "description": "为麦麦提供日历、节假日与待办事项支持",
   "author": {
     "name": "zeyr",
-    "url": "https://github.com/zeyr"
+    "url": "https://github.com/ZeyrMe"
   },
   "license": "MIT",
   "urls": {
-    "repository": "https://github.com/zeyr/mai-calendar"
+    "repository": "https://github.com/ZeyrMe/mai-calendar",
+    "homepage": "https://github.com/ZeyrMe/mai-calendar",
+    "documentation": "https://github.com/ZeyrMe/mai-calendar/blob/main/README.md",
+    "issues": "https://github.com/ZeyrMe/mai-calendar/issues"
   },
   "host_application": {
     "min_version": "1.4.8",
@@ -43,8 +46,11 @@
     "send.text"
   ],
   "i18n": {
-    "default_locale": "zh-CN"
+    "default_locale": "zh-CN",
+    "supported_locales": [
+      "zh-CN"
+    ]
   },
   "changelog": "CHANGELOG.md",
-  "plugin_type": "chat"
+  "plugin_type": "tool"
 }
