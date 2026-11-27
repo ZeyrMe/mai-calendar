@@ -2,7 +2,7 @@
 
 为麦麦提供中国法定节假日调休自动同步、农历与二十四节气、生日倒计时及待办提醒：区分本人日程、双方约定、帮人提醒与日常关心，支持 QQ 群聊/私聊白名单、聊天工具调用与 WebUI 管理。
 
-![Version](https://img.shields.io/badge/version-0.2.0-brightgreen)
+![Version](https://img.shields.io/badge/version-0.3.0-brightgreen)
 ![MaiBot](https://img.shields.io/badge/MaiBot-1.4.8%2B-2f81f7)
 ![SDK](https://img.shields.io/badge/SDK-2.23.0-0e8a16)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776ab)
@@ -11,7 +11,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| 当前版本 | `0.2.0` |
+| 当前版本 | `0.3.0` |
 | 兼容范围 | MaiBot `1.4.8+` / SDK `2.23.0` |
 | 额外依赖 | `chinese-calendar`、`lunar-python`、`httpx` |
 | 问题反馈 | [GitHub Issues](https://github.com/ZeyrMe/mai-calendar/issues) |
