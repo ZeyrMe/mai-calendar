@@ -100,7 +100,14 @@ python3.13 -m venv .venv
 
 </details>
 
-## 同系列插件
+## 联动与同系列插件
+
+本插件可单独使用；与同系列插件一起安装时会自动联动：
+
+- **搭配 `mai-day`**：自动提供当日节假日/调休判断并同步 `self` / `mutual` 待办到生活日程；通过 `manage_todos` 预约 `self` / `mutual` 事项前会先检查是否与固定日程冲突；在睡眠时段通过精确文本授权正常发出到期提醒（观察群除外）。
+- **搭配 `mai-circle`**：生效范围支持 `@set:` / `@tag:` 引用；未单独配置管理员时自动继承 `mai-circle` 的管理员名单。
+
+同系列插件：
 
 - [麦设（mai-profile）](https://github.com/ZeyrMe/mai-profile) — 一个更加灵活的麦麦人设扩展
 - [群关系（mai-circle）](https://github.com/ZeyrMe/mai-circle) — 可以自定义的人物标识和好感度系统
