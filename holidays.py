@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import os
@@ -9,9 +10,11 @@ import tempfile
 import time
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
+
+from .network import read_endpoint, verification_page
 
 MAX_HOLIDAY_BYTES = 512 * 1024
 
@@ -42,17 +45,19 @@ def parse_holiday_payload(year: int, raw: bytes, synced_at: str) -> dict:
     payload = json.loads(raw.decode("utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("days"), list):
         raise ValueError("年度节假日数据格式无效")
+    if payload.get("year", year) != year or not payload["days"]:
+        raise ValueError("节假日年份不符或没有条目")
     days: dict[str, dict] = {}
     for row in payload["days"]:
         if not isinstance(row, dict):
-            continue
+            raise ValueError("节假日条目格式无效")
         day_str = str(row.get("date") or "").strip()
         is_off = row.get("isOffDay")
         if not day_str or not isinstance(is_off, bool):
-            continue
+            raise ValueError("节假日日期或工作日标识无效")
         parsed = date.fromisoformat(day_str)
-        if parsed.year != year:
-            continue
+        if parsed.year != year or day_str in days:
+            raise ValueError("节假日日期不属于该年或重复")
         days[day_str] = {
             "name": str(row.get("name") or "").strip()[:60],
             "is_off_day": is_off,
@@ -69,7 +74,9 @@ class HolidayStore:
     def __init__(self, directory: Path):
         self.directory = directory
         self.years: dict[int, dict] = {}
-        self.last_attempts: dict[int, float] = {}
+        self.retry_at: dict[int, float] = {}
+        self.failures: dict[int, int] = {}
+        self.lock = asyncio.Lock()
 
     def _year_path(self, year: int) -> Path:
         return self.directory / f"{year}.json"
@@ -80,7 +87,12 @@ class HolidayStore:
             return False
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("days"), dict):
+            if (
+                isinstance(loaded, dict)
+                and loaded.get("year") == year
+                and isinstance(loaded.get("days"), dict)
+                and loaded["days"]
+            ):
                 self.years[year] = loaded
                 return True
         except Exception:
@@ -126,9 +138,10 @@ class HolidayStore:
         }
 
     def should_refresh(self, year: int, now: datetime, refresh_interval_days: int) -> bool:
-        last = self.last_attempts.get(year)
-        if last is not None and time.monotonic() - last < 86400:
+        if time.monotonic() < self.retry_at.get(year, 0):
             return False
+        if year in self.failures:
+            return True
         table = self.years.get(year)
         if not table:
             return True
@@ -146,24 +159,10 @@ class HolidayStore:
         return "、".join(parts)
 
     async def _fetch_bytes(self, client: httpx.AsyncClient, url: str, timeout: float) -> bytes:
-        current = validate_public_url(url)
-        for hop in range(4):
-            async with client.stream("GET", current, timeout=timeout, follow_redirects=False) as response:
-                if response.status_code in (301, 302, 303, 307, 308):
-                    location = response.headers.get("location")
-                    if hop == 3 or not location:
-                        raise ValueError("重定向次数过多")
-                    current = validate_public_url(urljoin(current, location))
-                    continue
-                response.raise_for_status()
-                chunks, total = [], 0
-                async for chunk in response.aiter_bytes():
-                    total += len(chunk)
-                    if total > MAX_HOLIDAY_BYTES:
-                        raise ValueError("节假日文件过大")
-                    chunks.append(chunk)
-                return b"".join(chunks)
-        raise ValueError("重定向失败")
+        _, body, _ = await read_endpoint(client, url, budget=timeout, max_bytes=MAX_HOLIDAY_BYTES)
+        if verification_page(body):
+            raise ValueError("节假日源返回验证页")
+        return body
 
     async def sync_year(
         self,
@@ -173,26 +172,29 @@ class HolidayStore:
         timeout_seconds: float = 8.0,
         now: datetime | None = None,
         client_factory=None,
+        total_timeout=20,
     ) -> bool:
-        self.last_attempts[year] = time.monotonic()
         synced_at = (now or datetime.now().astimezone()).isoformat()
-        close_client = client_factory is None
-        client = (
-            client_factory() if client_factory else httpx.AsyncClient(follow_redirects=False, trust_env=False)
-        )
-        try:
-            for template in feed_urls:
-                if not template or "{year}" not in template:
-                    continue
-                try:
-                    url = template.replace("{year}", str(year))
-                    raw = await self._fetch_bytes(client, url, timeout_seconds)
-                    parsed = parse_holiday_payload(year, raw, synced_at)
-                    self._save_year(year, parsed)
+        async with self.lock:
+            async with (client_factory or httpx.AsyncClient)() as client:
+                deadline = asyncio.get_running_loop().time() + total_timeout
+                for template in feed_urls:
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        break
+                    if "{year}" not in template:
+                        continue
+                    try:
+                        url = template.replace("{year}", str(year))
+                        raw = await self._fetch_bytes(client, url, min(remaining, timeout_seconds))
+                        parsed = parse_holiday_payload(year, raw, synced_at)
+                        await asyncio.to_thread(self._save_year, year, parsed)
+                    except (httpx.HTTPError, TimeoutError, ValueError, OSError):
+                        continue
+                    self.failures.pop(year, None)
+                    self.retry_at.pop(year, None)
                     return True
-                except Exception:
-                    continue
+            delays = (600, 3600, 21600, 86400)
+            tries = self.failures[year] = min(len(delays), self.failures.get(year, 0) + 1)
+            self.retry_at[year] = time.monotonic() + delays[tries - 1]
             return False
-        finally:
-            if close_client:
-                await client.aclose()

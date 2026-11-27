@@ -6,6 +6,7 @@ from maibot_sdk import Field, PluginConfigBase
 from pydantic import field_validator, model_validator
 
 from .ecosystem import ScopeConfig
+from .network import NetworkConfig
 
 
 class CalendarEntry(PluginConfigBase):
@@ -138,6 +139,10 @@ class Todo(PluginConfigBase):
     status: Literal["open", "done", "cancelled"] = Field(
         default="open", description="当前状态。", json_schema_extra={"label": "状态"}
     )
+    source: Literal["config", "runtime"] = Field(default="runtime", json_schema_extra={"hidden": True})
+    agreement: Literal["proposed", "confirmed"] = Field(
+        default="confirmed", json_schema_extra={"hidden": True}
+    )
     note: str = Field(
         default="",
         description="补充说明。",
@@ -237,7 +242,7 @@ class HolidaySyncConfig(PluginConfigBase):
         json_schema_extra={"label": "同步超时秒数", "hidden": True},
     )
     refresh_interval_days: int = Field(
-        default=7,
+        default=30,
         ge=1,
         le=90,
         description="年底探新或重刷间隔天数",
@@ -261,6 +266,7 @@ class PluginInfo(PluginConfigBase):
 
 
 class Config(PluginConfigBase):
+    network: NetworkConfig = Field(default_factory=NetworkConfig)
     scope: ScopeConfig = Field(default_factory=ScopeConfig, description="独立控制哪些群或人启用日历和待办")
     show_advanced: bool = Field(
         default=False,
@@ -296,7 +302,7 @@ class Config(PluginConfigBase):
         default=5,
         ge=0,
         le=23,
-        description="逻辑日切换小时",
+        description="仅兼容旧配置，运行时按本地自然日。",
         json_schema_extra={"label": "作息换日点", "hidden": True},
     )
     reminder_days: int = Field(
@@ -422,12 +428,61 @@ class Config(PluginConfigBase):
         json_schema_extra={"label": "关心提示语", "hint": "支持 {text} 占位符。"},
     )
     native_reminder_enabled: bool = Field(
-        default=True,
+        default=False,
         description="是否由本插件到点发消息提醒待办。",
         json_schema_extra={
             "label": "插件到点发提醒",
             "hint": "MaiBot 1.4.4+ 已自带原生定时唤醒；如果你更习惯全交由宿主自带闹钟提醒，可关闭此项，仅保留本插件的历法与日程联动。",
         },
+    )
+    natural_command_model: str = Field(
+        default="",
+        description="解析管理员口语时间的模型任务。留空时使用标准时间命令。",
+        json_schema_extra={"label": "口语时间模型", "hidden": True},
+    )
+    due_reference_template: str = Field(
+        default="现在可以顺口提醒一下「{text}」。",
+        description="在当前会话给模型的提醒参考。可使用 {text}。",
+        json_schema_extra={
+            "label": "准点参考句式",
+            "input_type": "textarea",
+            "hint": "这里写的是给模型的参考，不代表已送达。",
+        },
+    )
+    late_reference_template: str = Field(
+        default="「{text}」晚了 {minutes} 分钟才想起来，聊到时可以补提一句。",
+        description="迟到时给模型的参考。可使用 {text} 和 {minutes}。",
+        json_schema_extra={
+            "label": "迟到参考句式",
+            "input_type": "textarea",
+            "hint": "能让模型说明迟到了多久。",
+        },
+    )
+    reminder_history_days: int = Field(
+        default=30,
+        ge=7,
+        le=365,
+        description="已发送与错过的提醒账本保留期限。",
+        json_schema_extra={"label": "提醒账本保留天数", "hint": "所有会话共用同一保留期限。"},
+    )
+    reminder_due_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=60,
+        description="开始后多少分钟内仍计为准点。",
+        json_schema_extra={"label": "准点窗口（分钟）"},
+    )
+    reminder_late_minutes: int = Field(
+        default=360,
+        ge=60,
+        le=1440,
+        description="开始后允许补提的最长时间。",
+        json_schema_extra={"label": "补提窗口（分钟）"},
+    )
+    late_send_template: str = Field(
+        default="上次忘了提醒：{text}，现在晚了 {minutes} 分钟。",
+        description="开启主动提醒后使用的补提文案。支持 {text}、{minutes}。",
+        json_schema_extra={"label": "主动补提文案", "input_type": "textarea"},
     )
     default_todo_minutes: int = Field(
         default=60,

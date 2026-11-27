@@ -43,6 +43,7 @@
   "capabilities": [
     "api.get",
     "api.call",
+    "llm.generate",
     "send.text"
   ],
   "i18n": {

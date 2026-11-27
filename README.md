@@ -42,7 +42,7 @@
 ## 使用前注意
 
 - **与宿主原生提醒配合**：MaiBot 1.4.4+ 自带原生定时唤醒能力；如果希望统一由宿主原生闹钟提醒，可在高级设置里关闭 `native_reminder_enabled`，仅保留日历、调休判断与 `mai-day` 日程联动。
-- **指令权限边界**：聊天中的 `/待办 + other ...` 任何人可用；只有 `/待办 + self` 或 `mutual` 需要管理员权限（可在本插件或 `mai-circle` 的 `admins` 中配置，留空则聊天 `/待办` 无法新增 `self`/`mutual`）。
+- **指令权限边界**：`/待办 + …` 和 `/待办 确认 …` 仅管理员可用。普通群友仍可通过对话提出约定，由管理员确认后才占用档期。
 - **断网与调休源**：日常运行只读本地磁盘缓存的年度 JSON，完全断网也能自动退回到内置节假日库或星期推算。
 
 <details>
@@ -77,7 +77,7 @@ is_workday = true
 | `holiday_sync` | 自动开启 | 高级设置：年度调休 JSON 镜像同步与本地缓存配置 |
 | `workday_overrides` | `[]` | 高级设置：优先级最高的工作日/休息日手动覆盖 |
 | `care_note_enabled` | `true` | 高级设置：是否记录并在时间窗口内提示日常关心事项 |
-| `native_reminder_enabled` | `true` | 高级设置：是否由本插件到点发送待办提醒 |
+| `native_reminder_enabled` | `false` | 默认只在对话中提供提醒参考；开启后由插件主动发送到点提醒 |
 | `use_chinese_calendar` | `true` | 高级设置：断网且无 JSON 缓存时使用本地 `chinese-calendar` 兜底 |
 
 ## 命令与工具
@@ -86,7 +86,8 @@ is_workday = true
 |---|---|---|
 | 对话工具 | `query_calendar(range="today")` | 查询 `today`、`week` 或指定日期的历法、节气、调休和待办 |
 | 对话工具 | `manage_todos(action, owner_type, text, start, end, ...)` | 新增、列出或完成 `self` / `mutual` / `other` / `care_note` 事项 |
-| 管理命令 | `/待办 + <self\|mutual\|other> <开始> <结束> <内容>` | 快捷录入一条带起止时间的待办（`self`/`mutual` 需管理员） |
+| 管理命令 | `/待办 + <self\|mutual\|other> <开始> [结束] <内容>` | 标准时间或 `+30m`；仅管理员可用，省略结束时间时默认持续 60 分钟 |
+| 管理命令 | `/待办 + mutual 自然 <时间表达>\|<事项>` | 可选口语录入：仅管理员可用；需在本地 `config.toml` 设置 `natural_command_model`，解析后先保存为待确认约定，再由管理员确认 |
 | WebUI 控件 | `同步年度调休表` / `刷新今日历法` / `清理已完成或过期待办` | 查看今日日历状态，手动拉取调休数据或清理旧待办 |
 
 <details>

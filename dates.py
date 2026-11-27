@@ -1,7 +1,7 @@
 """Civil calendar and explicit lunar occurrences; no inferred lunar dates."""
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from lunar_python import Lunar, Solar
 
@@ -73,7 +73,7 @@ def occurrence(entry, day):
 
 
 def parse_time(value, now):
-    """Accept ISO, 今天/明天/后天 HH:MM, MM-DD HH:MM and 周五晚上8点."""
+    """Parse convenience chat times; tool calls use the stricter structured_time API."""
     if not value:
         return ""
     text = value.strip()
@@ -83,16 +83,37 @@ def parse_time(value, now):
     except ValueError:
         pass
     target = now.date()
-    match = re.match(r"^(今天|明天|后天)\s*", text)
+    explicit_weekday = False
+    match = re.match(r"^(下周|下星期|周|星期)([一二三四五六日天])\s*", text)
     if match:
-        target += timedelta(days={"今天": 0, "明天": 1, "后天": 2}[match[1]])
+        weekday = "一二三四五六日".index(match[2].replace("天", "日"))
+        delta = (weekday - now.weekday()) % 7
+        if match[1] in ("下周", "下星期"):
+            delta = (7 - now.weekday()) + weekday
+        target += timedelta(days=delta)
+        explicit_weekday = True
         text = text[match.end() :]
     else:
-        match = re.match(r"^(?:周|星期)([一二三四五六日天])\s*", text)
+        match = re.match(r"^(前天|今天|明天|后天|今晚|明晚|明早|明晨)\s*", text)
         if match:
-            weekday = "一二三四五六日".index(match[1].replace("天", "日"))
-            target += timedelta(days=(weekday - now.weekday()) % 7)
-            text = text[match.end() :]
+            target += timedelta(
+                days={
+                    "前天": -2,
+                    "今天": 0,
+                    "今晚": 0,
+                    "明天": 1,
+                    "明晚": 1,
+                    "明早": 1,
+                    "明晨": 1,
+                    "后天": 2,
+                }[match[1]]
+            )
+            if match[1] in ("今晚", "明晚"):
+                text = "晚上" + text[match.end() :]
+            elif match[1] in ("明早", "明晨"):
+                text = "早上" + text[match.end() :]
+            else:
+                text = text[match.end() :]
         else:
             match = re.match(r"^(\d{2})-(\d{2})\s+", text)
             if match:
@@ -100,14 +121,101 @@ def parse_time(value, now):
                 if target < now.date():
                     target = target.replace(year=now.year + 1)
                 text = text[match.end() :]
+
+    digit = {
+        "零": 0,
+        "〇": 0,
+        "一": 1,
+        "二": 2,
+        "两": 2,
+        "三": 3,
+        "四": 4,
+        "五": 5,
+        "六": 6,
+        "七": 7,
+        "八": 8,
+        "九": 9,
+    }
+
+    def number(raw):
+        if raw.isdecimal():
+            return int(raw)
+        if raw == "十":
+            return 10
+        if "十" in raw:
+            tens, ones = raw.split("十", 1)
+            return (digit[tens] if tens else 1) * 10 + (digit[ones] if ones else 0)
+        return digit[raw]
+
     match = re.fullmatch(
-        r"(凌晨|早上|上午|中午|下午|晚上)?\s*(\d{1,2})(?::(\d{2})|点(?:(\d{1,2})分?)?)", text
+        r"(凌晨|早上|清晨|上午|中午|下午|晚上|傍晚)?\s*(\d{1,2}|[零〇一二两三四五六七八九十]{1,3})(?::(\d{1,2})|点(?:(\d{1,2})分?|半)?)",
+        text,
     )
     if not match:
         raise ValueError("时间请用 今天/明天 20:00、12-01 09:30、周五晚上8点 或 ISO 日期")
-    hour, minute = int(match[2]), int(match[3] or match[4] or 0)
-    if match[1] in ("下午", "晚上") and hour < 12:
+    hour = number(match[2])
+    minute = int(match[3] or match[4] or (30 if text.endswith("半") else 0))
+    if hour > 24 or minute > 59:
+        raise ValueError("小时必须为 0–24，分钟必须为 0–59")
+    if match[1] in ("下午", "傍晚", "晚上") and hour == 12 and match[1] != "下午":
+        target += timedelta(days=1)
+        hour = 0
+    elif match[1] in ("下午", "傍晚", "晚上") and 0 < hour < 12:
         hour += 12
+    elif match[1] in ("下午", "傍晚", "晚上") and hour > 12:
+        raise ValueError("下午或晚上请填写 1–12 点")
     if match[1] == "中午" and hour < 11:
         hour += 12
-    return datetime(target.year, target.month, target.day, hour, minute, tzinfo=now.tzinfo).isoformat()
+    if match[1] in ("凌晨", "早上", "清晨") and hour == 12:
+        hour = 0
+    if hour == 24:
+        if minute:
+            raise ValueError("24 点只能表示 24:00")
+        target += timedelta(days=1)
+        hour = 0
+    if match[1] in ("凌晨", "早上", "清晨", "上午") and hour > 11:
+        raise ValueError("上午小时须为 0–12")
+    if match[1] in ("下午", "傍晚", "晚上") and hour > 23:
+        raise ValueError("下午或晚上小时超出范围")
+    parsed = datetime(target.year, target.month, target.day, hour, minute, tzinfo=now.tzinfo)
+    if explicit_weekday and parsed <= now:
+        parsed += timedelta(days=7)
+    return parsed.isoformat()
+
+
+def structured_time(value, now, *, in_minutes=None, in_days=None, at_time=""):
+    if in_minutes is not None:
+        if (
+            value
+            or in_days is not None
+            or at_time
+            or type(in_minutes) is not int
+            or not 0 <= in_minutes <= 525600
+        ):
+            raise ValueError("in_minutes 必须单独使用，填写 0 至 525600 的整数")
+        return (now.astimezone(UTC) + timedelta(minutes=in_minutes)).astimezone(now.tzinfo).isoformat()
+    if in_days is not None or at_time:
+        if (
+            value
+            or type(in_days) is not int
+            or not 0 <= in_days <= 365
+            or not re.fullmatch(r"\d{2}:\d{2}", at_time)
+        ):
+            raise ValueError("请同时填写 in_days（0 至 365）和 at_time（HH:MM）")
+        parsed = datetime.combine(now.date() + timedelta(days=in_days), time.fromisoformat(at_time))
+    elif value:
+        if not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?", value
+        ):
+            raise ValueError("时间请用 YYYY-MM-DD HH:MM 或带时区的 ISO 格式")
+        parsed = datetime.fromisoformat(value)
+    else:
+        return ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=now.tzinfo)
+        utc = parsed.astimezone(UTC)
+        if utc.astimezone(now.tzinfo).replace(tzinfo=None) != parsed.replace(tzinfo=None):
+            raise ValueError("该本地时间不存在，请填写带实际时区偏移的时间")
+        if parsed.replace(fold=1).utcoffset() != parsed.utcoffset():
+            raise ValueError("该本地时间有两个时区偏移，请明确指定其中一个")
+    return parsed.isoformat()

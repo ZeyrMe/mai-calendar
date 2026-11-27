@@ -1,9 +1,32 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from conftest import module
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("明晚八点半", "2026-11-28T20:30:00+08:00"),
+        ("下周三 上午9点", "2026-12-02T09:00:00+08:00"),
+        ("今晚12点", "2026-11-28T00:00:00+08:00"),
+        ("凌晨12点", "2026-11-27T00:00:00+08:00"),
+    ],
+)
+def test_chat_time_parsing(text, expected):
+    from test_mai_calendar.dates import parse_time
+
+    assert parse_time(text, datetime.fromisoformat("2026-11-27T10:00:00+08:00")) == expected
+
+
+@pytest.mark.parametrize("text", ["今天25:00", "今天9:99", "今晚13点", "明天早上二十五点"])
+def test_chat_time_rejects_invalid_clock_values(text):
+    from test_mai_calendar.dates import parse_time
+
+    with pytest.raises(ValueError):
+        parse_time(text, datetime.fromisoformat("2026-11-27T10:00:00+08:00"))
 
 
 @pytest.fixture
@@ -22,9 +45,9 @@ def plugin(tmp_path):
     return instance
 
 
-def test_logical_day_and_workday_override(plugin):
+def test_natural_day_and_workday_override(plugin):
     now = datetime.fromisoformat("2026-11-27T03:30:00+08:00")
-    assert plugin.logical_date(now) == date(2026, 11, 26)
+    assert plugin.calendar_date(now) == date(2026, 11, 27)
     assert plugin.is_workday(date(2026, 11, 28))
 
 
@@ -33,7 +56,7 @@ def test_event_countdown_and_todo_ownership(plugin):
     plugin.manage("add", "other", "提醒对方", "2026-11-27T12:00:00+08:00", "2026-11-27T13:00:00+08:00")
     context = plugin.day_context(date(2026, 11, 27))
     assert context["upcoming_events"][0]["days"] == 4
-    assert len(context["todos_today"]) == 2
+    assert context["todos_today"] == []
     assert len(plugin.todo_for_day(date(2026, 11, 27), include_other=False)) == 1
 
 
@@ -72,8 +95,8 @@ async def test_due_reminder_records_successful_receipt(plugin):
             "id": "due",
             "owner_type": "other",
             "text": "提醒",
-            "start": "2026-11-26T09:00:00+08:00",
-            "end": "2026-11-26T10:00:00+08:00",
+            "start": "2026-11-27T09:00:00+08:00",
+            "end": "2026-11-27T10:00:00+08:00",
             "flexibility": "soft",
             "remind_days": 0,
             "status": "open",
@@ -93,14 +116,44 @@ async def test_due_reminder_records_successful_receipt(plugin):
             )
         )
     )
+    plugin.config.native_reminder_enabled = True
     await plugin.remind_due()
     await plugin.remind_due()
-    assert plugin.store.data["reminded"]["due:1"] == "r"
+    assert plugin.store.data["reminded"]["due:1"]["receipt"] == "r"
+    assert plugin.store.data["reminded"]["due:1"]["status"] == "reminded_on_time"
+
+
+@pytest.mark.asyncio
+async def test_passive_reminder_matches_host_reply_target_and_stream(plugin):
+    row = plugin.manage(
+        "add",
+        text="交报告",
+        start="2026-11-27T09:00:00+08:00",
+        end="2026-11-27T10:00:00+08:00",
+        stream_id="s",
+    )
+    plugin.config.enabled = True
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T09:03:00+08:00")
+    key = f"{row['id']}:{row['revision']}"
+    plugin.reminder_references["s"] = (plugin.now() + timedelta(minutes=5), "in-1", {key})
+    sent = {
+        "session_id": "s",
+        "platform": "qq",
+        "processed_plain_text": "提醒：交报告",
+        "message_id": "out-1",
+    }
+
+    await plugin.after_send(message=sent, sent=True, reply_message_id="wrong")
+    assert key not in plugin.store.data["reminded"]
+    await plugin.after_send(message={**sent, "session_id": "other"}, sent=True, reply_message_id="in-1")
+    assert key not in plugin.store.data["reminded"]
+    await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
+    assert plugin.store.data["reminded"][key]["status"] == "reminded_on_time"
 
 
 @pytest.mark.asyncio
 async def test_week_query_returns_seven_consecutive_days(plugin):
-    plugin.logical_date = lambda: date(2026, 11, 27)
+    plugin.calendar_date = lambda: date(2026, 11, 27)
     response = await plugin.query_calendar(range="week")
     assert response["success"]
     assert [row["date"] for row in response["data"]["days"]] == [
@@ -126,6 +179,21 @@ async def test_api_cannot_modify_another_stream_even_as_admin(plugin):
 
 
 @pytest.mark.asyncio
+async def test_public_api_rejects_caller_supplied_identity(plugin):
+    response = await plugin.api_manage(
+        "add",
+        owner_type="mutual",
+        text="伪造身份创建",
+        start="2026-11-27T12:00:00+08:00",
+        stream_id="s",
+        creator_id="admin",
+        platform="qq",
+    )
+    assert not response["success"]
+    assert plugin.todo_rows() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("owner", ["self", "mutual"])
 async def test_force_commands_need_admin_but_natural_agreements_are_allowed(plugin, owner):
     plugin._set_context(SimpleNamespace(send=SimpleNamespace(text=AsyncMock())))
@@ -144,9 +212,51 @@ async def test_force_commands_need_admin_but_natural_agreements_are_allowed(plug
     api = await plugin.api_manage(
         "add", owner_type=owner, text="安排", stream_id="s", creator_id="user", platform="qq"
     )
-    assert command[0] is False and tool["success"] and api["success"]
-    assert len(plugin.todo_rows()) == 2
+    assert command[0] is False and tool["success"]
+    assert not api["success"]
+    assert tool["data"]["agreement"] == ("proposed" if owner == "mutual" else "confirmed")
     plugin.ctx.send.text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_natural_time_command_requires_confirmation(plugin):
+    plugin.config.admins = [module.config_models.Admin(user_id="admin")]
+    plugin.config.natural_command_model = "small"
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T10:00:00+08:00")
+    llm = SimpleNamespace(generate=AsyncMock(return_value={"response": "2026-11-28 20:00"}))
+    send = SimpleNamespace(text=AsyncMock(return_value={"success": True, "sent": True}))
+    plugin._set_context(SimpleNamespace(llm=llm, send=send))
+    message = {
+        "platform": "qq",
+        "session_id": "s",
+        "message_info": {"user_info": {"user_id": "admin"}},
+    }
+    response = await plugin.todo_add_natural(
+        message=message,
+        stream_id="s",
+        matched_groups={"owner": "mutual", "when": "明晚八点", "text": "一起吃饭"},
+    )
+    row = plugin.todo_rows()[0]
+    assert response[0] and row["agreement"] == "proposed"
+    plugin.store.data["todos"][0]["remind_days"] = 1
+    assert not plugin.day_context(stream_id="s")["todo_reminders"]
+    confirmed = await plugin.todo_confirm(message=message, stream_id="s", matched_groups={"id": row["id"]})
+    assert confirmed[0] and plugin.todo_rows()[0]["agreement"] == "confirmed"
+    assert plugin.day_context(stream_id="s")["todo_reminders"][0]["id"] == row["id"]
+
+
+@pytest.mark.asyncio
+async def test_admin_natural_time_command_rejects_uncertain_output(plugin):
+    plugin.config.admins = [module.config_models.Admin(user_id="admin")]
+    plugin.config.natural_command_model = "small"
+    llm = SimpleNamespace(generate=AsyncMock(return_value={"response": "明晚八点左右"}))
+    plugin._set_context(SimpleNamespace(llm=llm))
+    response = await plugin.todo_add_natural(
+        message={"platform": "qq", "session_id": "s", "user_id": "admin"},
+        stream_id="s",
+        matched_groups={"owner": "mutual", "when": "明晚", "text": "约饭"},
+    )
+    assert not response[0] and plugin.todo_rows() == []
 
 
 @pytest.mark.asyncio
@@ -170,7 +280,7 @@ async def test_admin_command_records_creator_and_sends_confirmation(plugin):
 
 def test_templates_reject_attribute_access(plugin):
     plugin.config.hint_template = "{items.__class__}"
-    plugin.logical_date = lambda: date(2026, 11, 27)
+    plugin.calendar_date = lambda: date(2026, 11, 27)
     with pytest.raises(ValueError, match="模板"):
         plugin.hint()
 
@@ -180,6 +290,7 @@ def test_templates_reject_attribute_access(plugin):
     "response", [True, {"sent": True, "message_id": "receipt"}, {"sent": False, "message_id": None}]
 )
 async def test_reminder_uses_sdk_send_result_and_only_retries_failures(plugin, response):
+    plugin.config.native_reminder_enabled = True
     plugin.now = lambda: datetime.fromisoformat("2026-11-27T12:00:00+08:00")
     row = plugin.manage(
         "add", text="到期", start="2026-11-27T10:00:00+08:00", end="2026-11-27T11:00:00+08:00", stream_id="s"

@@ -19,10 +19,23 @@ enable_solar_holidays = true
 care_note_enabled = true
 care_hint_window_hours = 12
 care_template = "对方之前提过「{text}」，聊天合适时可以顺便关心一下。"
-native_reminder_enabled = true
+native_reminder_enabled = false
+natural_command_model = ""
+due_reference_template = "现在可以顺口提醒一下「{text}」。"
+late_reference_template = "「{text}」晚了 {minutes} 分钟才想起来，聊到时可以补提一句。"
+reminder_history_days = 30
+reminder_due_minutes = 15
+reminder_late_minutes = 360
+late_send_template = "上次忘了提醒：{text}，现在晚了 {minutes} 分钟。"
 default_todo_minutes = 60
 dates = []
 use_chinese_calendar = true
+
+[network]
+proxy_mode = "env"
+proxy_url = ""
+total_timeout_seconds = 20
+user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 [scope]
 mode = "all"
@@ -42,4 +55,4 @@ config_version = "0.1.0"
 enabled = true
 feed_urls = ["https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{year}.json", "https://fastly.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{year}.json", "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json"]
 timeout_seconds = 8.0
-refresh_interval_days = 7
+refresh_interval_days = 30
