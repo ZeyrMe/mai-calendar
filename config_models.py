@@ -374,10 +374,10 @@ class Config(PluginConfigBase):
     )
     reminder_template: str = Field(
         default="{target}到点啦，记得：{text}",
-        description="到点发提醒消息时的说话格式。",
+        description="开启主动发提醒时，到点提醒的参考与兜底句式。",
         json_schema_extra={
-            "label": "到点提醒句式",
-            "hint": "可用 {target}（被提醒人标识，self/mutual 为空）与 {text}（事项内容）。",
+            "label": "主动准点句式",
+            "hint": "仅在开启「插件主动发提醒」时生效（人设生成不可用时直接按此句发出）；可用 {target} 与 {text}。",
         },
     )
     enable_solar_terms: bool = Field(
@@ -482,7 +482,7 @@ class Config(PluginConfigBase):
         description="保留准点提醒、迟到补提与遗忘记录的天数。",
         json_schema_extra={
             "label": "提醒记录天数",
-            "hint": "单位：天（默认 30 天）。后续被翻旧账问起时可据此查实到底提过没有。",
+            "hint": "单位：天（默认 30 天）。记录待办是否提醒过及是否迟到，方便后续对话中查询核对。",
         },
     )
     reminder_due_minutes: int = Field(
@@ -502,7 +502,7 @@ class Config(PluginConfigBase):
         description="预定时间过后最多允许补提多少分钟，超时后转入已遗忘记录。",
         json_schema_extra={
             "label": "补提窗口",
-            "hint": "单位：分钟（默认 360 = 6 小时）。超过此时长未提就不再主动刷出来，但会保留在账本里供查询。",
+            "hint": "单位：分钟（默认 360 = 6 小时）。超过此时长未提就不再主动提醒，但仍会保留记录供查询。",
         },
     )
     late_send_template: str = Field(
