@@ -177,6 +177,7 @@ async def test_conversation_can_confirm_its_own_agreement_and_admin_mode_lists_c
 @pytest.mark.asyncio
 async def test_week_query_returns_seven_consecutive_days(plugin):
     plugin.calendar_date = lambda: date(2026, 11, 27)
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T09:00:00+08:00")
     response = await plugin.query_calendar(range="week")
     assert response["success"]
     assert [row["date"] for row in response["data"]["days"]] == [

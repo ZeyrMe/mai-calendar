@@ -41,6 +41,8 @@ def civil_context(day, config):
         names.append(SOLAR_HOLIDAYS[(day.month, day.day)])
     return {
         "lunar": lunar.toString(),
+        "lunar_short": lunar.getMonthInChinese() + "月" if lunar.getDay() == 1 else lunar.getDayInChinese(),
+        "lunar_month_day": lunar.getMonthInChinese() + "月" + lunar.getDayInChinese(),
         "solar_term": lunar.getJieQi() if config.enable_solar_terms else "",
         "names": list(dict.fromkeys(names)),
     }

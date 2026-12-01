@@ -511,6 +511,17 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 rows.append(todo)
         return rows
 
+    def day_kind(self, day, synced=None):
+        if self.is_workday(day):
+            return "调休补班" if day.weekday() >= 5 else "普通工作日"
+        official_name = (synced or {}).get("title", "")
+        if self.config.use_chinese_calendar and not official_name:
+            with contextlib.suppress(ValueError, ImportError, NotImplementedError):
+                from chinese_calendar import get_holiday_detail
+
+                official_name = get_holiday_detail(day)[1]
+        return "法定假日" if official_name or day.weekday() < 5 else "普通周末"
+
     def day_context(self, day=None, stream_id=""):
         day = day or self.now().date()
         events = self.event_rows(day, self.config.reminder_days)
@@ -556,9 +567,12 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 valid = False
         return {
             "lunar": civil["lunar"],
+            "lunar_short": civil["lunar_short"],
+            "lunar_month_day": civil["lunar_month_day"],
             "solar_term": civil["solar_term"],
             "date": day.isoformat(),
             "is_workday": self.is_workday(day),
+            "day_kind": self.day_kind(day, synced),
             "events_today": [row for row in events if row["days"] == 0],
             "upcoming_events": [row for row in events if 0 < row["days"] <= row["reminder_days"]],
             "todos_today": [
@@ -1098,8 +1112,11 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                     "day": day_num,
                     "weekday": day.isoweekday(),
                     "lunar": civil["lunar"],
+                    "lunar_short": civil["lunar_short"],
+                    "lunar_month_day": civil["lunar_month_day"],
                     "solar_term": civil["solar_term"],
                     "is_workday": self.is_workday(day),
+                    "day_kind": self.day_kind(day, synced),
                     "is_weekend": day.weekday() >= 5,
                     "workday_source": "official_or_override" if (has_override or has_synced) else "calendar",
                     "events": [
@@ -1135,6 +1152,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 "holiday_sync_enabled": bool(self.config.holiday_sync.enabled),
                 "care_note_enabled": bool(self.config.care_note_enabled),
                 "todos": todos[:capped],
+                "scope_summary": self.config.scope.model_dump(),
             }
         )
 
@@ -1235,6 +1253,8 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                         and (not day_info or day_info.get("availability") != "conflict_locked"),
                         "local_conflict": local_conflict,
                         "day_availability": day_info.get("availability") if day_info else "unknown",
+                        "horizon": (day_info or {}).get("horizon", "unknown"),
+                        "basis": (day_info or {}).get("basis", ""),
                         "day_conflicts": [c.get("title", "") for c in (day_info or {}).get("conflicts", [])],
                     }
                 )

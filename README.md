@@ -1,5 +1,7 @@
 # 麦记（麦麦日历与待办提醒）
 
+生活台月历提供 `lunar_short`（初一显示月名，其他日期显示日名）与 `lunar_month_day`；旧 `lunar` 字段保持兼容。日历接口补充 `day_kind`，区分工作日、调休补班、法定假日和普通周末。档期检查透传麦的一天的近远窗口与推断依据，远期 `likely_busy / uncertain` 不作硬拦截。
+
 为麦麦提供中国法定节假日调休自动同步、农历与二十四节气、生日倒计时及待办提醒：区分本人日程、双方约定、帮人提醒与日常关心，支持 QQ 群聊/私聊白名单、聊天工具调用与 WebUI 管理。
 
 ![Version](https://img.shields.io/badge/version-0.3.0-brightgreen)
