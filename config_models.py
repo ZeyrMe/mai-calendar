@@ -8,6 +8,20 @@ from pydantic import field_validator, model_validator
 from .ecosystem import ScopeConfig
 from .network import NetworkConfig
 
+_LEGACY_DEFAULTS = {
+    "reminder_template": ("{target}提醒：{text}",),
+    "care_template": (
+        "对方之前随口提过「{text}」，聊天合适时可以顺嘴自然关心一下。",
+        "对方提过：{text}，有机会自然关心一下。",
+    ),
+    "reminder_persona_instruction": (
+        "用自己的口吻简短提醒这件待办，保留事项、对象及迟到信息。只写要发出的提醒。",
+    ),
+    "due_reference_template": ("现在可以顺口提醒一下「{text}」。",),
+    "late_reference_template": ("「{text}」晚了 {minutes} 分钟才想起来，聊到时可以补提一句。",),
+    "late_send_template": ("上次忘了提醒：{text}，现在晚了 {minutes} 分钟。",),
+}
+
 
 class CalendarEntry(PluginConfigBase):
     date: str = Field(
@@ -262,7 +276,7 @@ class Admin(PluginConfigBase):
 
 
 class PluginInfo(PluginConfigBase):
-    config_version: str = Field(default="0.1.0", description="配置版本，由 Runner 管理")
+    config_version: str = Field(default="0.2.0", description="配置版本，由 Runner 管理")
 
 
 class Config(PluginConfigBase):
@@ -538,6 +552,21 @@ class Config(PluginConfigBase):
             "hint": "建议保留开启：就算完全断网也能识别已知年份的法定调休安排。",
         },
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy(cls, values):
+        if isinstance(values, dict) and isinstance(section := values.get("plugin"), dict):
+            version = str(section.get("config_version", "")).strip().split(".")
+            if len(version) == 3 and all(part.isascii() and part.isdecimal() for part in version):
+                if tuple(map(int, version)) < (0, 2, 0):
+                    values = {
+                        key: value
+                        for key, value in values.items()
+                        if value not in _LEGACY_DEFAULTS.get(key, ())
+                    }
+                    values["plugin"] = {**section, "config_version": "0.2.0"}
+        return values
 
     @field_validator("workday_overrides", mode="before")
     @classmethod
