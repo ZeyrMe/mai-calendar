@@ -14,7 +14,7 @@ from maibot_sdk import API, Command, HookHandler, MaiBotPlugin, Tool
 from maibot_sdk.config_widgets import ConfigWidget, ConfigWidgetState
 from maibot_sdk.types import HookOrder, ToolParameterInfo
 
-from .config_models import Config, Todo
+from .config_models import CalendarEntry, Config, Todo
 from .dates import civil_context, occurrence, parse_time, structured_time
 from .ecosystem import ChatIdentity, EcosystemMixin
 from .holidays import HolidayStore
@@ -95,7 +95,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
         )
         return (
             f"今日历法：{today_line}\n"
-            f"年度调休缓存：{holiday_summary} · 重要日子/倒计时：{len(self.config.events) + len(self.config.dates)} 个\n"
+            f"年度调休缓存：{holiday_summary} · 重要日子/倒计时：{len(self.all_special_dates())} 个\n"
             f"当前待办：{todo_line}"
         )
 
@@ -416,6 +416,19 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
     def calendar_date(self, now=None):
         return (now or self.now()).astimezone(self.zone).date()
 
+    def runtime_events(self):
+        if not self.store:
+            return []
+        rows = self.store.data.get("custom_events")
+        return list(rows) if isinstance(rows, list) else []
+
+    def all_special_dates(self):
+        runtime = []
+        for row in self.runtime_events():
+            with contextlib.suppress(Exception):
+                runtime.append(CalendarEntry.model_validate({k: v for k, v in row.items() if k != "id"}))
+        return [*self.config.events, *self.config.dates, *runtime]
+
     def is_workday(self, day):
         key = day.isoformat()
         for override in self.config.workday_overrides:
@@ -434,14 +447,14 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 return bool(is_workday(day))
             except (ImportError, ValueError, NotImplementedError):
                 pass
-        for entry in self.config.events + self.config.dates:
+        for entry in self.all_special_dates():
             if entry.date == key and entry.kind in ("holiday", "workday"):
                 return entry.kind == "workday"
         return day.weekday() < 5
 
     def event_rows(self, day, horizon=0):
         rows = []
-        for entry in self.config.events + self.config.dates:
+        for entry in self.all_special_dates():
             if not entry.date:
                 continue
             target = occurrence(entry, day)
@@ -1152,7 +1165,12 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 "holiday_sync_enabled": bool(self.config.holiday_sync.enabled),
                 "care_note_enabled": bool(self.config.care_note_enabled),
                 "todos": todos[:capped],
+                "custom_events": self.runtime_events(),
+                "config_events": [
+                    entry.model_dump(mode="json") for entry in (self.config.events + self.config.dates)
+                ],
                 "scope_summary": self.config.scope.model_dump(),
+                "scope_overrides": self.effective_scope_overrides(),
             }
         )
 
@@ -1258,6 +1276,52 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                         "day_conflicts": [c.get("title", "") for c in (day_info or {}).get("conflicts", [])],
                     }
                 )
+            if action == "upsert_event":
+                title = str(data.get("title") or "").strip()[:80]
+                date_val = str(data.get("date") or "").strip()
+                if not title or not date_val:
+                    raise ValueError("名称与日期不能为空")
+                entry = CalendarEntry(
+                    date=date_val,
+                    title=title,
+                    kind=str(data.get("kind") or "birthday"),
+                    calendar=str(data.get("calendar") or "solar"),
+                    leap_month=bool(data.get("leap_month", False)),
+                    yearly=bool(data.get("yearly", True)),
+                    reminder_days=int(data.get("reminder_days") or 0),
+                    note=str(data.get("note") or "").strip()[:200],
+                )
+                event_id = str(data.get("id") or "").strip() or f"evt:{uuid.uuid4().hex[:12]}"
+                record = {"id": event_id, **entry.model_dump(mode="json")}
+                items = self.store.data.setdefault("custom_events", [])
+                replaced = False
+                for idx, row in enumerate(items):
+                    if row.get("id") == event_id:
+                        items[idx] = record
+                        replaced = True
+                        break
+                if not replaced:
+                    items.append(record)
+                self.store.save()
+                self.refresh_status()
+                return result({"event": record})
+            if action == "delete_event":
+                event_id = str(data.get("id") or "").strip()
+                items = self.store.data.setdefault("custom_events", [])
+                kept = [row for row in items if row.get("id") != event_id]
+                if len(kept) == len(items):
+                    raise ValueError("重要日子不存在")
+                self.store.data["custom_events"] = kept
+                self.store.save()
+                self.refresh_status()
+                return result({"deleted": True, "id": event_id})
+            if action == "set_group_scope":
+                platform = str(data.get("platform") or "qq").strip() or "qq"
+                group_id = str(data.get("group_id") or "").strip()
+                rule = str(data.get("rule") or "inherit").strip()
+                overrides = self.set_group_scope_override(platform, group_id, rule)
+                self.store.save()
+                return result({"scope_overrides": overrides})
             return result(error=f"未知操作: {action}")
         except (TypeError, ValueError) as exc:
             return result(error=str(exc))
