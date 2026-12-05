@@ -124,7 +124,7 @@ async def test_due_reminder_records_successful_receipt(plugin):
 
 
 @pytest.mark.asyncio
-async def test_passive_reminder_matches_host_reply_target_and_stream(plugin):
+async def test_passive_reminder_matches_host_reply_target_and_stream(plugin, json_wrap):
     row = plugin.manage(
         "add",
         text="交报告",
@@ -152,9 +152,39 @@ async def test_passive_reminder_matches_host_reply_target_and_stream(plugin):
     judge.assert_not_awaited()
     await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
     assert key not in plugin.store.data["reminded"]
-    judge.return_value = {"success": True, "response": "[0]"}
+    judge.return_value = {"success": True, "response": json_wrap("[0]")}
     await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
     assert plugin.store.data["reminded"][key]["status"] == "reminded_on_time"
+
+
+@pytest.mark.parametrize("field", ["response", "text"])
+async def test_reminder_model_indices_remain_filtered(plugin, json_wrap, field):
+    plugin._set_context(
+        SimpleNamespace(
+            llm=SimpleNamespace(
+                generate=AsyncMock(
+                    return_value={"success": True, field: json_wrap('[1, 0, 1, true, -1, 2, "0", 0.0]')}
+                )
+            )
+        )
+    )
+    assert await plugin.match_reminders([{"text": "交报告"}, {"text": "买咖啡"}], "记得办") == [1, 0]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"success": False, "response": "```json\n[0]\n```"},
+        {"success": True, "response": "```json\n[0]"},
+        {"success": True, "response": "```json\n[0]\n```\n解释"},
+        {"success": True, "response": "说明：\n```json\n[0]\n```"},
+        {"success": True, "response": "```json\n[0,]\n```"},
+        {"success": True, "response": '```json\n{"index": 0}\n```'},
+    ],
+)
+async def test_invalid_reminder_model_output_returns_no_matches(plugin, response):
+    plugin._set_context(SimpleNamespace(llm=SimpleNamespace(generate=AsyncMock(return_value=response))))
+    assert await plugin.match_reminders([{"text": "交报告"}], "记得提交") == []
 
 
 async def test_conversation_can_confirm_its_own_agreement_and_admin_mode_lists_command(plugin):

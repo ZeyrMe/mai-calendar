@@ -18,6 +18,7 @@ from .config_models import CalendarEntry, Config, Todo
 from .dates import civil_context, occurrence, parse_time, structured_time
 from .ecosystem import ChatIdentity, EcosystemMixin
 from .holidays import HolidayStore
+from .llm_json import strip_json_fence
 from .runtime import (
     StateFile,
     inject,
@@ -325,7 +326,11 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             async with asyncio.timeout(3.5):
                 async with self.receipt_slots:
                     response = await self.ctx.llm.generate(instruction + material, max_tokens=64)
-            matched = json.loads(response.get("response") or "[]") if response.get("success") else []
+            matched = (
+                json.loads(strip_json_fence(response.get("response") or response.get("text") or "[]"))
+                if response.get("success")
+                else []
+            )
             if isinstance(matched, list):
                 return list(dict.fromkeys(i for i in matched if type(i) is int and 0 <= i < len(rows)))
         except Exception:
