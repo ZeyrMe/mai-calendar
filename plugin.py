@@ -612,6 +612,20 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             for row in context["todo_reminders"]
             if self.reminder_status(row, self.now())[0] == "" and parse(row["start"]) > self.now()
         )
+        if self.config.care_note_enabled:
+            pieces = [
+                *(
+                    render(self.config.care_template, text=row["text"])
+                    for row in self.todo_rows()
+                    if row["owner_type"] == "care_note"
+                    and row["status"] == "open"
+                    and row["stream_id"] == stream_id
+                    and row["start"]
+                    and abs((parse(row["start"]) - self.now()).total_seconds())
+                    <= self.config.care_hint_window_hours * 3600
+                ),
+                *pieces,
+            ]
         for row in self.todo_rows():
             if (
                 not stream_id
@@ -627,17 +641,6 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                     else self.config.late_reference_template
                 )
                 pieces.insert(0, render(template, text=row["text"], minutes=minutes))
-        if self.config.care_note_enabled:
-            pieces.extend(
-                render(self.config.care_template, text=row["text"])
-                for row in self.todo_rows()
-                if row["owner_type"] == "care_note"
-                and row["status"] == "open"
-                and row["stream_id"] == stream_id
-                and row["start"]
-                and abs((parse(row["start"]) - self.now()).total_seconds())
-                <= self.config.care_hint_window_hours * 3600
-            )
         if not pieces:
             return ""
         return render(self.config.hint_template, date=context["date"], items="；".join(pieces))[

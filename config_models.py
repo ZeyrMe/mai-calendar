@@ -360,7 +360,7 @@ class Config(PluginConfigBase):
         },
     )
     hint_chars: int = Field(
-        default=80,
+        default=120,
         ge=0,
         le=280,
         description="特殊日子和临近提醒塞进聊天思考里的最多字数。",

@@ -333,6 +333,7 @@ async def test_admin_command_records_creator_and_sends_confirmation(plugin):
 
 
 def test_templates_reject_attribute_access(plugin):
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T10:00:00+08:00")
     plugin.config.hint_template = "{items.__class__}"
     plugin.calendar_date = lambda: date(2026, 11, 27)
     with pytest.raises(ValueError, match="模板"):
@@ -368,3 +369,27 @@ def test_legacy_workday_map_roundtrips_as_editable_entries(plugin):
     assert stored["workday_overrides"] == [{"date": "2026-11-28", "is_workday": True}]
     plugin.set_plugin_config(stored)
     assert plugin.is_workday(date(2026, 11, 28))
+
+
+def test_care_note_precedes_holiday_but_due_todo_stays_first(plugin):
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T12:00:00+08:00")
+    plugin.day_context = lambda **kwargs: {
+        "date": "2026-11-27",
+        "events_today": [{"title": "节日"}],
+        "upcoming_events": [],
+        "todo_reminders": [],
+    }
+    base = {
+        "owner_type": "care_note",
+        "status": "open",
+        "stream_id": "s",
+        "start": plugin.now().isoformat(),
+        "end": (plugin.now() + timedelta(hours=1)).isoformat(),
+        "revision": 1,
+    }
+    care = {**base, "id": "care", "text": "惦记朋友"}
+    due = {**base, "id": "due", "owner_type": "self", "text": "到点事项"}
+    plugin.store.data["todos"] = [care, due]
+    plugin.reminder_status = lambda row, now: ("due", 0) if row["id"] == "due" else ("", 0)
+    text = plugin.hint("s")
+    assert text.index("到点事项") < text.index("惦记朋友") < text.index("节日")
