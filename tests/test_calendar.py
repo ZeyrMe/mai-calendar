@@ -329,7 +329,9 @@ async def test_admin_command_records_creator_and_sends_confirmation(plugin):
     )
     assert response[0]
     assert plugin.todo_rows()[0]["creator_id"] == "admin"
-    plugin.ctx.send.text.assert_awaited_once_with("待办已记录：安排", "s")
+    plugin.ctx.send.text.assert_awaited_once_with(
+        "待办已记录：安排", "s", service_output=True, service_grant_id=""
+    )
 
 
 def test_templates_reject_attribute_access(plugin):
