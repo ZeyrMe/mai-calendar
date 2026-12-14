@@ -3,6 +3,7 @@ from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from conftest import module
 
 calendar_dates = importlib.import_module(module.__package__ + ".dates")
@@ -32,6 +33,21 @@ def test_human_times_are_local_timezone_and_weekday_is_explicit():
     assert calendar_dates.parse_time("12-01 09:30", now) == "2026-12-01T09:30:00+08:00"
 
 
+def test_late_night_and_yearless_leap_day_use_next_valid_time():
+    now = datetime.fromisoformat("2026-12-31T23:30:00+08:00")
+    assert calendar_dates.parse_time("晚上8点", now) == "2027-01-01T20:00:00+08:00"
+    assert calendar_dates.parse_time("12-31 21:00", now) == "2027-12-31T21:00:00+08:00"
+    assert calendar_dates.parse_time("02-29 08:00", now) == "2028-02-29T08:00:00+08:00"
+    with pytest.raises(ValueError, match="已经过去"):
+        calendar_dates.parse_time("今晚八点", now)
+    with pytest.raises(ValueError, match="日期不存在"):
+        calendar_dates.parse_time("02-30 08:00", now)
+    with pytest.raises(ValueError, match="已经过去"):
+        calendar_dates.structured_time("", now, in_days=0, at_time="20:00")
+    with pytest.raises(ValueError, match="不存在"):
+        calendar_dates.structured_time("2027-02-29 20:00", now)
+
+
 async def test_care_notes_only_hint_in_own_chat_never_alarm_or_schedule(tmp_path):
     plugin = module.Plugin()
     plugin.set_plugin_config({})
@@ -54,8 +70,6 @@ def test_unknown_chinese_workday_year_is_not_claimed_official(tmp_path):
 
 
 def test_calendar_alone_refuses_overlapping_confirmed_mutual_appointments(tmp_path):
-    import pytest
-
     p = module.Plugin()
     p.set_plugin_config({})
     p.store = module.StateFile(tmp_path / "calendar.json", module.initial_state())

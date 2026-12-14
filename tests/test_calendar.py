@@ -12,7 +12,7 @@ from conftest import module
         ("明晚八点半", "2026-11-28T20:30:00+08:00"),
         ("下周三 上午9点", "2026-12-02T09:00:00+08:00"),
         ("今晚12点", "2026-11-28T00:00:00+08:00"),
-        ("凌晨12点", "2026-11-27T00:00:00+08:00"),
+        ("凌晨12点", "2026-11-28T00:00:00+08:00"),
     ],
 )
 def test_chat_time_parsing(text, expected):
@@ -155,6 +155,64 @@ async def test_passive_reminder_matches_host_reply_target_and_stream(plugin, jso
     judge.return_value = {"success": True, "response": json_wrap("[0]")}
     await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
     assert plugin.store.data["reminded"][key]["status"] == "reminded_on_time"
+
+
+async def test_passive_reply_waits_for_final_target_and_delivered_matching_text(plugin):
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T09:03:00+08:00")
+    judge = AsyncMock(return_value={"success": True, "response": "[]"})
+    plugin._set_context(SimpleNamespace(llm=SimpleNamespace(generate=judge)))
+    start = "2026-11-27T09:00:00+08:00"
+    row = plugin.manage("add", "other", "交报告", start, stream_id="s")
+    plugin.manage("add", "mutual", "等确认", start, stream_id="s", agreement="proposed")
+    key = f"{row['id']}:{row['revision']}"
+    args = {"chat_anlyze": "问起今天的报告"}
+    request = {"session_id": "s", "reply_message_id": "", "reply_tool_args": args}
+    output = await plugin.replyer(**request, request_type="maisaka.replyer")
+    assert "交报告" in output["modified_kwargs"]["extra_prompt"]
+    assert not plugin.reminder_references
+    supplement = {**args, "reply_supplement": {}}
+    await plugin.before_post_process(**{**request, "reply_message_id": "in-1"})
+    await plugin.before_post_process(session_id="other", reply_message_id="in-1", reply_tool_args=supplement)
+    await plugin.before_post_process(
+        session_id="s", reply_message_id="in-1", reply_tool_args={**supplement, "chat_anlyze": "另一轮"}
+    )
+    assert not plugin.reminder_references
+    plugin.manage("add", "other", "本次未提示", start, stream_id="s")
+    await plugin.before_post_process(session_id="s", reply_message_id="in-1", reply_tool_args=supplement)
+    assert plugin.reminder_references["s"][1:] == ("in-1", {key})
+    assert not plugin.pending_replies
+    sent = {"session_id": "s", "processed_plain_text": "记得提交报告", "message_id": "out-1"}
+    await plugin.after_send(message=sent, sent=False, reply_message_id="in-1")
+    await plugin.after_send(message=sent, sent=True, reply_message_id="")
+    service = {**sent, "message_info": {"additional_config": {"service_output": True}}}
+    await plugin.after_send(message=service, sent=True, reply_message_id="in-1")
+    judge.assert_not_awaited()
+    await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
+    assert not plugin.store.data["reminded"]
+    judge.return_value = {"success": True, "response": "[0]"}
+    await plugin.after_send(message=sent, sent=True, reply_message_id="in-1")
+    assert list(plugin.store.data["reminded"]) == [key]
+    assert plugin.store.data["reminded"][key]["receipt"] == "out-1"
+
+
+@pytest.mark.parametrize(
+    "request_type, target, delay",
+    [("plugin.replyer", "in-1", 0), ("maisaka.replyer", "", 0), ("maisaka.replyer", "in-1", 6)],
+)
+async def test_passive_reply_ignores_plugin_missing_target_and_expired_requests(
+    plugin, request_type, target, delay
+):
+    now = datetime.fromisoformat("2026-11-27T09:03:00+08:00")
+    plugin.now = lambda: now
+    plugin.manage("add", "other", "交报告", "2026-11-27T09:00:00+08:00", stream_id="s")
+    args = {"chat_anlyze": "问起报告"}
+    await plugin.replyer(session_id="s", request_type=request_type, reply_message_id="", reply_tool_args=args)
+    now += timedelta(minutes=delay)
+    await plugin.before_post_process(
+        session_id="s", reply_message_id=target, reply_tool_args={**args, "reply_supplement": {}}
+    )
+    assert not plugin.reminder_references
+    assert not plugin.pending_replies
 
 
 @pytest.mark.parametrize("field", ["response", "text"])
@@ -315,6 +373,7 @@ async def test_admin_natural_time_command_rejects_uncertain_output(plugin):
 
 @pytest.mark.asyncio
 async def test_admin_command_records_creator_and_sends_confirmation(plugin):
+    plugin.now = lambda: datetime.fromisoformat("2026-11-27T09:30:00+08:00")
     plugin.config.admins = [module.config_models.Admin(user_id="admin")]
     plugin._set_context(SimpleNamespace(send=SimpleNamespace(text=AsyncMock(return_value=True))))
     response = await plugin.todo_add(
