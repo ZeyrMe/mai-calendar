@@ -802,7 +802,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 raise ValueError("待办标识已存在")
             identifiers.add(row["id"])
             row["revision"] = max(row["revision"], self.next_revision(row["id"]))
-            if row["owner_type"] in ("self", "mutual") and row["agreement"] == "confirmed":
+            if row["owner_type"] in ("self", "mutual") and (len(rows) > 1 or row["agreement"] == "confirmed"):
                 self.check_conflicts(row["start"], row["end"])
         self.store.data["todos"].extend(rows)
         self._todo_cache = None
@@ -1491,6 +1491,8 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                     if end_raw
                     else (parse(start) + timedelta(minutes=self.config.default_todo_minutes)).isoformat()
                 )
+                if parse(end) <= parse(start):
+                    raise ValueError("结束时间必须晚于开始时间")
                 local_conflict = ""
                 try:
                     self.check_conflicts(start, end)

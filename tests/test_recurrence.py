@@ -17,6 +17,11 @@ def calendar(tmp_path):
     return plugin
 
 
+@pytest.fixture
+def chat():
+    return {"stream_id": "group-a", "user_id": "1000", "group_id": "2000", "platform": "qq"}
+
+
 async def test_monthly_repeat_keeps_original_day_across_february_and_has_separate_receipts(calendar):
     response = await calendar.api_panel_action(
         "add_todo", {"text": "交账单", "start": "2028-01-31 19:00", "repeat": "monthly", "repeat_count": 3}
@@ -68,8 +73,7 @@ async def test_config_sync_preserves_legacy_runtime_ids_and_skips_collisions(cal
     assert not calendar.store.data["configured_todos"]
 
 
-async def test_repeated_proposals_keep_conversation_scope_and_are_confirmed_individually(calendar):
-    chat = {"stream_id": "group-a", "user_id": "1000", "group_id": "2000", "platform": "qq"}
+async def test_repeated_proposals_keep_conversation_scope_and_are_confirmed_individually(calendar, chat):
     proposal = await calendar.manage_todo(
         "add", "mutual", "一起看剧", "2028-01-01 20:00", repeat="weekly", repeat_count=2, **chat
     )
@@ -81,6 +85,46 @@ async def test_repeated_proposals_keep_conversation_scope_and_are_confirmed_indi
     assert len((await calendar.api_schedulable("2028-01-01", 9))["data"]["items"]) == 1
     other = await calendar.manage_todo("list", **{**chat, "stream_id": "group-b"})
     assert other["data"]["items"] == []
+    calendar.manage("add", "self", "临时会议", "2028-01-08 20:00", flexibility="locked")
+    blocked = await calendar.manage_todo("confirm", todo_id=occurrences[1]["id"], **chat)
+    assert not blocked["success"] and "刚性待办冲突" in blocked["error"]
+    assert [row["agreement"] for row in calendar.todo_rows()[:2]] == ["confirmed", "proposed"]
+
+
+@pytest.mark.parametrize(("owner", "flexibility"), [("mutual", "soft"), ("self", "locked")])
+async def test_later_local_conflict_rejects_entire_chat_proposal(calendar, chat, owner, flexibility):
+    existing = calendar.manage("add", owner, "已有安排", "2028-01-08 20:00", flexibility=flexibility)
+    response = await calendar.manage_todo(
+        "add", "mutual", "一起看剧", "2028-01-01 20:00", repeat="weekly", repeat_count=3, **chat
+    )
+    assert not response["success"] and "刚性待办冲突" in response["error"]
+    assert calendar.todo_rows() == [existing]
+    assert module.StateFile(calendar.store.path, module.initial_state()).data["todos"] == [existing]
+
+
+async def test_repeated_chat_proposal_allows_soft_tasks_and_unconfirmed_agreements(calendar, chat):
+    calendar.manage("add", "self", "阅读", "2028-01-01 20:00", flexibility="soft")
+    calendar.manage("add", "mutual", "待定安排", "2028-01-08 20:00", agreement="proposed")
+    proposal = await calendar.manage_todo(
+        "add", "mutual", "一起看剧", "2028-01-01 20:00", repeat="weekly", repeat_count=2, **chat
+    )
+    assert proposal["success"] and len(proposal["data"]["occurrences"]) == 2
+    assert [row["agreement"] for row in calendar.todo_rows()[2:]] == ["proposed", "proposed"]
+
+
+async def test_single_chat_proposal_defers_local_conflict_check_until_confirmation(calendar, chat):
+    calendar.manage("add", "mutual", "已有安排", "2028-01-08 20:00")
+    proposal = await calendar.manage_todo("add", "mutual", "一起看剧", "2028-01-08 20:00", **chat)
+    assert proposal["success"] and proposal["data"]["agreement"] == "proposed"
+    blocked = await calendar.manage_todo("confirm", todo_id=proposal["data"]["id"], **chat)
+    assert not blocked["success"] and "刚性待办冲突" in blocked["error"]
+    assert calendar.todo_rows()[1]["agreement"] == "proposed"
+
+
+@pytest.mark.parametrize("end", ["2028-01-08 20:00", "2028-01-08 19:00"])
+async def test_panel_conflict_preview_rejects_nonpositive_intervals_without_day(calendar, end):
+    response = await calendar.api_panel_action("check_conflict", {"start": "2028-01-08 20:00", "end": end})
+    assert not response["success"] and "结束时间必须晚于开始时间" in response["error"]
 
 
 @pytest.mark.parametrize("count", [0, 1, 13, True, "3"])
