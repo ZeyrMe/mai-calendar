@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import uuid
 from calendar import monthrange
 from datetime import date, datetime, timedelta
@@ -16,7 +17,16 @@ from maibot_sdk.config_widgets import ConfigWidget, ConfigWidgetState
 from maibot_sdk.types import HookOrder, ToolParameterInfo
 
 from .config_models import CalendarEntry, Config, Todo
-from .dates import civil_context, occurrence, parse_time, repeated_times, structured_time
+from .dates import (
+    COMMAND_TIME,
+    ISO_TIME,
+    civil_context,
+    end_time,
+    occurrence,
+    parse_time,
+    repeated_times,
+    structured_time,
+)
 from .ecosystem import ChatIdentity, EcosystemMixin
 from .holidays import HolidayStore
 from .ical import export_ical
@@ -30,6 +40,7 @@ from .runtime import (
     result,
     send_receipt,
     send_succeeded,
+    service_output,
     service_send,
 )
 
@@ -202,7 +213,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
         key = f"{row['id']}:{row['revision']}"
         ledger = self.store.data["reminded"]
         status, _ = self.reminder_status(row, now)
-        if status in ("due", "late") and key not in ledger:
+        if status in ("due", "late") and key not in ledger and self.current_todo(row):
             ledger[key] = {
                 "status": "reminded_on_time" if status == "due" else "reminded_late",
                 "at": now.isoformat(),
@@ -214,8 +225,26 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
 
     def current_todo(self, row):
         return any(
-            current["id"] == row["id"] and current.get("revision", 1) == row["revision"]
+            current["id"] == row["id"]
+            and current.get("revision", 1) == row["revision"]
+            and current.get("stream_id", "") == row["stream_id"]
+            and current.get("start", "") == row["start"]
+            and current["text"] == row["text"]
             for current in self.store.data["todos"]
+        )
+
+    def next_revision(self, todo_id):
+        keys = set(self.store.data["reminded"])
+        for reference in (*self.reminder_references.values(), *self.pending_replies.values()):
+            keys.update(reference[-1])
+        return 1 + max(
+            (
+                int(version)
+                for key in keys
+                for identifier, _, version in [key.rpartition(":")]
+                if identifier == todo_id and version.isdecimal()
+            ),
+            default=0,
         )
 
     async def reminder_message(self, text, stream):
@@ -252,34 +281,12 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 continue
             if not self.config.native_reminder_enabled:
                 continue
-            if not await self.target_in_scope(
-                row["platform"] or "qq", row.get("group_id", ""), row["creator_id"], row["stream_id"]
-            ):
-                continue
-            target = row["target_user_id"] if row["owner_type"] == "other" else ""
-            if not self.config.enabled or generation != self.configuration_generation:
-                return
-            if not self.current_todo(row) or key in sent_keys:
-                continue
-            template = self.config.reminder_template if status == "due" else self.config.late_send_template
-            text = render(template, target=target, text=row["text"], minutes=minutes)
-            text = await self.reminder_message(text, row["stream_id"])
-            if not self.config.enabled or generation != self.configuration_generation:
-                return
-            if (
-                key in sent_keys
-                or not self.current_todo(row)
-                or self.reminder_status(row, self.now())[0] not in ("due", "late")
-            ):
-                continue
-            response = await service_send(
-                self.ctx,
-                text,
-                row["stream_id"],
-                return_details=True,
-            )
-            if send_succeeded(response):
-                await self.record_reminded(row, response, self.now())
+            try:
+                await self.deliver_reminder(row, status, minutes, generation)
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "待办 %s 提醒失败，下轮重试（%s）", key, type(exc).__name__
+                )
         cutoff = now - timedelta(days=self.config.reminder_history_days)
         active = {
             f"{row['id']}:{row['revision']}"
@@ -290,6 +297,38 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             if key not in active and (not isinstance(entry, dict) or parse(entry["at"]) < cutoff):
                 del sent_keys[key]
                 self.store.mark_dirty()
+
+    async def deliver_reminder(self, row, status, minutes, generation):
+        scope = (row["platform"] or "qq", row["group_id"], row["creator_id"], row["stream_id"])
+        key = f"{row['id']}:{row['revision']}"
+
+        def still_due():
+            return (
+                self.config.enabled
+                and self.config.native_reminder_enabled
+                and generation == self.configuration_generation
+                and key not in self.store.data["reminded"]
+                and self.current_todo(row)
+                and self.reminder_status(row, self.now())[0] in ("due", "late")
+            )
+
+        async def guarded_send(*args, **kwargs):
+            if not await self.target_in_scope(*scope) or not still_due():
+                return False
+            async with asyncio.timeout(self.config.network.total_timeout_seconds):
+                return await self.ctx.send.text(*args, **kwargs)
+
+        if not await self.target_in_scope(*scope) or not still_due():
+            return
+        target = row["target_user_id"] if row["owner_type"] == "other" else ""
+        template = self.config.reminder_template if status == "due" else self.config.late_send_template
+        text = render(template, target=target, text=row["text"], minutes=minutes)
+        text = await self.reminder_message(text, row["stream_id"])
+        if not still_due():
+            return
+        response = await service_output(self.ctx, guarded_send, text, row["stream_id"], return_details=True)
+        if send_succeeded(response):
+            await self.record_reminded(row, response, self.now())
 
     @HookHandler("send_service.after_send")
     async def after_send(self, message=None, sent=False, **kwargs):
@@ -408,7 +447,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 logging.getLogger(__name__).warning("待办编号 %r 已占用，已跳过重复的配置项", key)
                 continue
             old = previous.get(key)
-            revision = int(old.get("revision", 1)) if old else 1
+            revision = int(old.get("revision", 1)) if old else self.next_revision(key)
             row.update(
                 id=key,
                 source="config",
@@ -616,11 +655,16 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
 
     def workday_valid(self, day):
         if (
-            not self.config.use_chinese_calendar
-            or any(row.date == day.isoformat() for row in self.config.workday_overrides)
+            any(row.date == day.isoformat() for row in self.config.workday_overrides)
             or (self.config.holiday_sync.enabled and self.holidays and self.holidays.has_year(day.year))
+            or any(
+                entry.date == day.isoformat() and entry.kind in ("holiday", "workday")
+                for entry in self.all_special_dates()
+            )
         ):
             return True
+        if not self.config.use_chinese_calendar:
+            return False
         try:
             from chinese_calendar import is_workday
 
@@ -640,7 +684,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             for row in context["todo_reminders"]
             if self.reminder_status(row, self.now())[0] == "" and parse(row["start"]) > self.now()
         )
-        if self.config.care_note_enabled:
+        if stream_id and self.config.care_note_enabled:
             pieces = [
                 *(
                     render(self.config.care_template, text=row["text"])
@@ -756,6 +800,8 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
         for row in rows:
             if row["id"] in identifiers:
                 raise ValueError("待办标识已存在")
+            identifiers.add(row["id"])
+            row["revision"] = max(row["revision"], self.next_revision(row["id"]))
             if row["owner_type"] in ("self", "mutual") and row["agreement"] == "confirmed":
                 self.check_conflicts(row["start"], row["end"])
         self.store.data["todos"].extend(rows)
@@ -824,14 +870,22 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
         "manage_todos",
         description="查看、添加或修改待办。双方约定先 add；双方在当前对话明确同意时间与事项后，再用 confirm 和待办编号。",
         parameters={
-            "action": {"type": "string", "enum": ["list", "add", "confirm", "complete", "cancel"]},
+            "action": {
+                "type": "string",
+                "enum": ["list", "add", "confirm", "complete", "cancel"],
+                "required": True,
+            },
             "owner_type": {
                 "type": "string",
                 "enum": ["self", "mutual", "other", "care_note"],
                 "default": "self",
             },
             "text": {"type": "string", "default": ""},
-            "start": {"type": "string", "default": ""},
+            "start": {
+                "type": "string",
+                "description": "可填 YYYY-MM-DD HH:MM、带时区时间、明晚八点、周五 20:00 或 02-29 09:00",
+                "default": "",
+            },
             "in_minutes": {"type": "integer"},
             "in_days": {"type": "integer"},
             "at_time": {"type": "string"},
@@ -890,7 +944,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 in_days=kwargs.get("in_days"),
                 at_time=kwargs.get("at_time", ""),
             )
-            end = structured_time(end, now)
+            end = end_time(end, start, now)
             row = await self.add_checked(
                 owner_type,
                 text,
@@ -1055,7 +1109,8 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
 
     @Command(
         "todo_add",
-        pattern=r"^/待办\s*\+\s*(?P<owner>self|mutual|other)\s+(?P<start>\+\d+m|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?:[+-]\d{2}:\d{2})?)\s+(?:(?P<end>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?:[+-]\d{2}:\d{2})?)\s+)?(?P<text>.+)$",
+        pattern=rf"^/待办\s*\+\s*(?P<owner>self|mutual|other)\s+(?P<start>\+\d+m|{COMMAND_TIME})\s+"
+        rf"(?:(?P<end>{COMMAND_TIME})\s+)?(?P<text>.+)$",
     )
     async def todo_add(self, matched_groups=None, message=None, stream_id="", **kwargs):
         if not await self.in_scope(message, stream_id=stream_id):
@@ -1081,7 +1136,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 groups["owner"],
                 groups["text"],
                 start,
-                structured_time(groups.get("end") or "", now),
+                end_time(groups.get("end") or "", start, now),
                 stream_id=stream_id,
                 creator_id=user_id,
                 group_id=str((info.get("group_info") or {}).get("group_id") or ""),
@@ -1120,13 +1175,17 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
         now = self.now()
         generation = self.configuration_generation
         try:
-            async with asyncio.timeout(self.config.network.total_timeout_seconds):
-                response = await self.ctx.llm.generate(
-                    f"实例当前时间为 {now.isoformat()}。仅把以下时间表达转成当地 YYYY-MM-DD HH:MM，"
-                    f"不要加解释或猜测不明确的时间，不确定时返回空。时间表达：{json.dumps(when, ensure_ascii=False)}",
-                    model=model,
-                )
-            value = str(response.get("response") or response.get("text") or "").strip()
+            value = when
+            if not re.fullmatch(COMMAND_TIME, when):
+                async with asyncio.timeout(self.config.network.total_timeout_seconds):
+                    response = await self.ctx.llm.generate(
+                        f"实例当前时间为 {now.isoformat()}。仅把以下时间表达转成当地 YYYY-MM-DD HH:MM，"
+                        f"不要加解释或猜测不明确的时间，不确定时返回空。时间表达：{json.dumps(when, ensure_ascii=False)}",
+                        model=model,
+                    )
+                value = str(response.get("response") or response.get("text") or "").strip()
+                if not re.fullmatch(ISO_TIME, value):
+                    raise ValueError("模型未返回标准时间")
             start = structured_time(value, now)
             if not start or parse(start) <= self.now():
                 raise ValueError("时间应在未来")
@@ -1186,6 +1245,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             info = await confirmed_api(
                 self.ctx,
                 "zeyr.mai-day.check_availability",
+                require_data=True,
                 start=start,
                 end=end,
                 calendar_contexts=contexts,
@@ -1216,8 +1276,12 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
 
     @API("panel_snapshot", public=False, version="1")
     async def api_panel_snapshot(self, month: str = "", limit: int = 80, **kwargs):
+        settings = {
+            "enabled": bool(self.config.enabled),
+            "native_reminder_enabled": bool(self.config.native_reminder_enabled),
+        }
         if not self.store:
-            return result({"ready": False, "enabled": bool(self.config.enabled)})
+            return result({"ready": False, **settings})
         today = self.now().date()
         target_year, target_month = today.year, today.month
         if month and month.strip():
@@ -1295,7 +1359,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
         return result(
             {
                 "ready": True,
-                "enabled": bool(self.config.enabled),
+                **settings,
                 "month": f"{target_year:04d}-{target_month:02d}",
                 "today": today.isoformat(),
                 "today_context": today_context,
@@ -1314,6 +1378,52 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
             }
         )
 
+    async def panel_route(self, stream_id, target_user_id):
+        if not stream_id:
+            return {"target_user_id": target_user_id}
+        generation = self.configuration_generation
+        try:
+            async with asyncio.timeout(1.2):
+                streams = await self.ctx.chat.get_all_streams(platform="all_platforms")
+        except Exception as exc:
+            raise ValueError("未能核验目标会话，请刷新生活台后重试") from exc
+        if isinstance(streams, dict) and streams.get("success"):
+            streams = streams.get("streams")
+        if not isinstance(streams, list):
+            raise ValueError("宿主未返回有效的会话列表")
+        matches = [
+            row
+            for row in streams
+            if isinstance(row, dict) and (row.get("stream_id") or row.get("session_id")) == stream_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("找不到唯一的目标会话，请刷新生活台后重试")
+        row = matches[0]
+        platform = str(row.get("platform") or "").strip()
+        group_id = str(row.get("group_id") or "").strip()
+        user_id = "" if group_id else str(row.get("user_id") or "").strip()
+        chat_type = "group" if group_id else "private"
+        if (
+            not platform
+            or not (group_id or user_id)
+            or row.get("chat_type", chat_type) != chat_type
+            or row.get("is_group_session", bool(group_id)) != bool(group_id)
+        ):
+            raise ValueError("宿主返回的目标会话资料不完整")
+        if user_id and target_user_id and user_id != target_user_id:
+            raise ValueError("私聊会话与提醒对象不一致")
+        if not await self.target_in_scope(platform, group_id, user_id, stream_id):
+            raise ValueError("目标会话不在日历生效范围")
+        if generation != self.configuration_generation:
+            raise ValueError("配置已更新，请重新输入")
+        return {
+            "stream_id": stream_id,
+            "platform": platform,
+            "group_id": group_id,
+            "creator_id": user_id,
+            "target_user_id": target_user_id or user_id,
+        }
+
     @API("panel_action", public=False, version="1")
     async def api_panel_action(self, action: str, payload: dict | None = None, **kwargs):
         if not self.store:
@@ -1331,10 +1441,13 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 end_raw = str(data.get("end") or "").strip()
                 now = self.now()
                 start = structured_time(start_raw, now) if start_raw else ""
-                end = structured_time(end_raw, now) if end_raw else ""
+                end = end_time(end_raw, start, now)
                 flexibility = str(data.get("flexibility") or "soft")
                 if flexibility not in ("locked", "soft", "open"):
                     raise ValueError("flexibility 应为 locked / soft / open")
+                route = await self.panel_route(
+                    str(data.get("stream_id") or "").strip(), str(data.get("target_user_id") or "").strip()
+                )
                 row = await self.add_checked(
                     owner_type=owner_type,
                     text=text,
@@ -1342,9 +1455,9 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                     end=end,
                     flexibility=flexibility,
                     remind_days=int(data.get("remind_days") or 0),
-                    target_user_id=str(data.get("target_user_id") or "").strip(),
                     repeat=data.get("repeat", "none"),
                     repeat_count=data.get("repeat_count", 1),
+                    **route,
                 )
                 self.refresh_status()
                 return result({"todo": row})
@@ -1374,7 +1487,7 @@ class Plugin(EcosystemMixin, MaiBotPlugin):
                 now = self.now()
                 start = structured_time(start_raw, now)
                 end = (
-                    structured_time(end_raw, now)
+                    end_time(end_raw, start, now)
                     if end_raw
                     else (parse(start) + timedelta(minutes=self.config.default_todo_minutes)).isoformat()
                 )

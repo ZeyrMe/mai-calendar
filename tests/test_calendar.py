@@ -350,6 +350,7 @@ async def test_admin_natural_time_command_requires_confirmation(plugin):
     )
     row = plugin.todo_rows()[0]
     assert response[0] and row["agreement"] == "proposed"
+    llm.generate.assert_not_awaited()
     plugin.store.data["todos"][0]["remind_days"] = 1
     assert not plugin.day_context(stream_id="s")["todo_reminders"]
     confirmed = await plugin.todo_confirm(message=message, stream_id="s", matched_groups={"id": row["id"]})

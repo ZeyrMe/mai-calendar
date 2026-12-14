@@ -37,6 +37,8 @@ def export_ical(todos, now):
             or row["agreement"] != "confirmed"
             or row["owner_type"] == "care_note"
             or not row["start"]
+            or not row["end"]
+            or datetime.fromisoformat(row["end"]) <= now
         ):
             continue
         identifier = hashlib.sha256(row["id"].encode("utf-8")).hexdigest()

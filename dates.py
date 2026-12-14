@@ -6,6 +6,17 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from lunar_python import Lunar, Solar
 
+ISO_TIME = r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?"
+CLOCK = (
+    r"(?:凌晨|早上|清晨|上午|中午|下午|晚上|傍晚)?\s*"
+    r"(?:\d{1,2}|[零〇一二两三四五六七八九十]{1,3})(?::\d{1,2}|点(?:\d{1,2}分?|半)?)"
+)
+CHAT_TIME = (
+    r"(?:(?:(?:下周|下星期|周|星期)[一二三四五六日天]|前天|今天|明天|后天|今晚|明晚|明早|明晨)\s*"
+    rf"|\d{{2}}-\d{{2}}\s+)?{CLOCK}"
+)
+COMMAND_TIME = rf"(?:{ISO_TIME}|{CHAT_TIME})"
+
 LUNAR_HOLIDAYS = {
     (1, 1): "春节",
     (1, 15): "元宵节",
@@ -76,7 +87,7 @@ def occurrence(entry, day):
 
 
 def parse_time(value, now):
-    """Parse convenience chat times; tool calls use the stricter structured_time API."""
+    """Resolve a chat time or normalize an existing local or offset timestamp."""
     if not value:
         return ""
     text = value.strip()
@@ -230,11 +241,11 @@ def structured_time(value, now, *, in_minutes=None, in_days=None, at_time=""):
             parsed = datetime.combine(now.date() + timedelta(days=in_days), time.fromisoformat(at_time))
         except ValueError as exc:
             raise ValueError("请检查时刻，使用 00:00 到 23:59") from exc
+    elif value and re.fullmatch(CHAT_TIME, value):
+        parsed = datetime.fromisoformat(parse_time(value, now)).replace(tzinfo=None)
     elif value:
-        if not re.fullmatch(
-            r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?", value
-        ):
-            raise ValueError("时间请用 YYYY-MM-DD HH:MM 或带时区的 ISO 格式")
+        if not re.fullmatch(ISO_TIME, value):
+            raise ValueError("请同时填写日期和时刻，例如 02-29 09:00、明晚八点或 YYYY-MM-DD HH:MM")
         try:
             parsed = datetime.fromisoformat(value)
         except ValueError as exc:
@@ -248,9 +259,15 @@ def structured_time(value, now, *, in_minutes=None, in_days=None, at_time=""):
             raise ValueError("该本地时间不存在，请填写带实际时区偏移的时间")
         if parsed.replace(fold=1).utcoffset() != parsed.utcoffset():
             raise ValueError("该本地时间有两个时区偏移，请明确指定其中一个")
-    if parsed < now:
+    if parsed.astimezone(UTC) < now.astimezone(UTC):
         raise ValueError("指定的时间已经过去，请填写未来时间")
     return parsed.isoformat()
+
+
+def end_time(value, start, now):
+    if start and value and re.fullmatch(CLOCK, value):
+        return structured_time(value, datetime.fromisoformat(start).astimezone(now.tzinfo))
+    return structured_time(value, now)
 
 
 def repeated_times(start, end, repeat, count, now):

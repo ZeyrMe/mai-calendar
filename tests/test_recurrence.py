@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -102,7 +103,8 @@ async def test_later_local_conflict_never_partially_persists_a_series(calendar):
 
 
 @pytest.mark.parametrize(
-    "failure", [TimeoutError(), RuntimeError(), module.result({}), module.result(error="停机")]
+    "failure",
+    [TimeoutError(), RuntimeError(), module.result({}), module.result(None), module.result(error="停机")],
 )
 async def test_registered_schedule_failure_blocks_write_and_sends_calendar_context(calendar, failure):
     calendar.ctx.api.get.return_value = True
@@ -121,6 +123,7 @@ async def test_ical_folds_and_escapes_utf8_and_excludes_unconfirmed_or_private_n
     calendar.manage("add", "mutual", "尚待确认", "2028-02-02 15:00", agreement="proposed")
     calendar.manage("add", "care_note", "要保密", "2028-01-03 19:00")
     calendar.manage("add", "other", "没有时间")
+    calendar.manage("add", "other", "已结束", "2027-12-12 09:00", "2027-12-12 10:00")
     response = await calendar.api_panel_action("export_ical")
     data = response["data"]
     content = data["content"]
@@ -130,7 +133,7 @@ async def test_ical_folds_and_escapes_utf8_and_excludes_unconfirmed_or_private_n
     assert all(len(line.encode("utf-8")) <= 75 for line in content.split("\r\n"))
     assert content.count("\r\nEND:VEVENT\r\n") == 1
     assert r"\,\;\\\nEND:VEVENT" in content.replace("\r\n ", "")
-    assert all(text not in content for text in ("尚待确认", "要保密", "没有时间", "secret-stream"))
+    assert all(text not in content for text in ("尚待确认", "要保密", "没有时间", "已结束", "secret-stream"))
 
 
 def test_todo_cache_validates_once_and_invalidates_after_each_mutation(calendar, monkeypatch):
@@ -143,3 +146,122 @@ def test_todo_cache_validates_once_and_invalidates_after_each_mutation(calendar,
     assert calendar.todo_rows()[0]["status"] == "done" and validate.call_count == 2
     calendar.cleanup_todos()
     assert calendar.todo_rows() == []
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_panel_recurrences_use_verified_chat_for_passive_and_active_reminders(calendar, private):
+    stream = {"stream_id": "s", "platform": "qq", "user_id": "u", "group_id": "" if private else "g"}
+    streams = [stream] if private else {"success": True, "streams": [stream]}
+    calendar.ctx.chat = SimpleNamespace(get_all_streams=AsyncMock(return_value=streams))
+    calendar.ctx.send = SimpleNamespace(text=AsyncMock(return_value=True))
+    created = await calendar.api_panel_action(
+        "add_todo",
+        {
+            "stream_id": "s",
+            "group_id": "ignore",
+            "creator_id": "ignore",
+            "platform": "ignore",
+            "owner_type": "other",
+            "text": "取快递",
+            "start": "明天 20:00",
+            "end": "晚上9点",
+            "repeat": "daily",
+            "repeat_count": 2,
+        },
+    )
+    assert created["success"]
+    first, second = calendar.todo_rows()
+    for row in first, second:
+        assert row["platform"] == "qq" and row["stream_id"] == "s"
+        assert row["group_id"] == stream["group_id"]
+        assert row["creator_id"] == row["target_user_id"] == ("u" if private else "")
+        assert row["start"][:10] == row["end"][:10] and row["end"][11:16] == "21:00"
+    calendar.now = lambda: module.parse(first["start"])
+    await calendar.remind_due()
+    calendar.ctx.send.text.assert_not_awaited()
+    assert "取快递" in calendar.hint("s") and "取快递" not in calendar.hint("other")
+    calendar.config.native_reminder_enabled = True
+    await calendar.remind_due()
+    await calendar.remind_due()
+    assert "取快递" not in calendar.hint("s")
+    calendar.now = lambda: module.parse(second["start"])
+    await calendar.remind_due()
+    assert [call.args[1] for call in calendar.ctx.send.text.await_args_list] == ["s", "s"]
+    assert len(calendar.store.data["reminded"]) == 2
+
+
+@pytest.mark.parametrize("case", ["missing", "unknown", "scope", "mismatch", "timeout", "invalid"])
+async def test_panel_rejects_unknown_or_mismatched_chat(calendar, case):
+    lookup = AsyncMock(return_value=[{"stream_id": "s", "user_id": "u", "platform": "qq"}])
+    calendar.ctx.chat = SimpleNamespace(get_all_streams=lookup)
+    if case == "missing":
+        lookup.return_value = []
+    if case == "scope":
+        calendar.config.scope.allow_private = False
+    if case == "timeout":
+        lookup.side_effect = TimeoutError()
+    if case == "invalid":
+        lookup.return_value[0]["chat_type"] = "group"
+    response = await calendar.api_panel_action(
+        "add_todo",
+        {
+            "text": "取快递",
+            "stream_id": "other" if case == "unknown" else "s",
+            "target_user_id": "other" if case == "mismatch" else "u",
+        },
+    )
+    assert not response["success"] and not calendar.todo_rows()
+
+
+async def test_send_failure_does_not_skip_other_streams_or_reused_ids(calendar):
+    calendar.config.native_reminder_enabled = True
+    calendar.ctx.send = SimpleNamespace(text=AsyncMock(side_effect=[RuntimeError(), True, True, True]))
+    for stream in ("a", "b"):
+        calendar.manage("add", "other", "交报告", "10:00", stream_id=stream, todo_id=f"one:{stream}")
+    await calendar.remind_due()
+    assert set(calendar.store.data["reminded"]) == {"one:b:1"}
+    calendar.manage("complete", todo_id="one:b")
+    calendar.cleanup_todos()
+    added = calendar.manage("add", "other", "取餐", "10:00", stream_id="b", todo_id="one:b")
+    assert added["revision"] == 2
+    await calendar.remind_due()
+    assert set(calendar.store.data["reminded"]) == {"one:a:1", "one:b:1", "one:b:2"}
+    assert [call.args[1] for call in calendar.ctx.send.text.await_args_list] == ["a", "b", "a", "b"]
+
+
+@pytest.mark.parametrize("change", ["cancel", "disable", "exclude", "delivered", "cancel_task"])
+async def test_reminders_recheck_after_authorization_and_revoke_unused_grants(calendar, change):
+    calendar.config.native_reminder_enabled = True
+    todo = calendar.manage("add", "other", "交报告", "10:00", stream_id="s", group_id="g")
+    key = f"{todo['id']}:1"
+
+    async def call(name, **kwargs):
+        if name.endswith("authorize_service_send"):
+            if change == "cancel":
+                calendar.manage("cancel", todo_id=todo["id"])
+            elif change == "disable":
+                calendar.config.enabled = False
+                await calendar.on_config_update("self", {}, 1)
+            elif change == "exclude":
+                calendar.set_group_scope_override("qq", "g", "exclude")
+            elif change == "delivered":
+                await calendar.record_reminded(todo, {"message_id": "passive"}, calendar.now())
+        return module.result({"grant_id": "once"})
+
+    calendar.ctx.api.get.return_value = True
+    calendar.ctx.api.call = AsyncMock(side_effect=call)
+    calendar.ctx.send = SimpleNamespace(text=AsyncMock(return_value=True))
+    if change == "cancel_task":
+        calendar.ctx.send.text.side_effect = asyncio.CancelledError
+        with pytest.raises(asyncio.CancelledError):
+            await calendar.remind_due()
+    else:
+        await calendar.remind_due()
+        calendar.ctx.send.text.assert_not_awaited()
+    if change == "delivered":
+        assert calendar.store.data["reminded"][key]["receipt"] == "passive"
+    else:
+        assert not calendar.store.data["reminded"]
+    grant, revoke = calendar.ctx.api.call.await_args_list
+    assert grant.args[0] == "zeyr.mai-day.authorize_service_send"
+    assert revoke.args[0] == "zeyr.mai-day.revoke_service_send" and revoke.kwargs["grant_id"] == "once"
